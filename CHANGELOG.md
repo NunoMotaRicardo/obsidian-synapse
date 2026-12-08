@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-08
+
+### Changed
+- Updated Claude Agent SDK to 0.3.337 and refreshed project dependencies (Obsidian 1.16.0, ESLint 10.16.0, Vitest 5.1.2, TypeScript-ESLint 8.75.0).
+
+### Security
+- Updated `minimatch` override to `^11.0.10` (`11.0.12`) to address GHSA-3924-r96c-gp9w.
+- Updated transitive `cross-spawn` to `7.1.2` to address GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, and GHSA-w3gc-668g-rf8f.
+
 ## [0.10.1] - 2026-11-19
 
 ### Fixed
