@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-claude-synapse",
-	"version": "0.10.1",
+	"version": "0.10.2",
 	"description": "Synapse — your Claude-native AI assistant for Obsidian.",
 	"main": "main.js",
 	"type": "module",
@@ -16,17 +16,17 @@
 	"keywords": [],
 	"license": "MIT",
 	"devDependencies": {
-		"@types/node": "^26.6.6",
-		"@vitest/coverage-v8": "^5.1.0",
+		"@types/node": "^26.6.11",
+		"@vitest/coverage-v8": "^5.1.2",
 		"esbuild": "0.28.2",
-		"eslint": "^10.14.0",
-		"eslint-plugin-obsidianmd": "^0.5.1",
-		"globals": "^17.14.0",
+		"eslint": "^10.16.0",
+		"eslint-plugin-obsidianmd": "^0.6.0",
+		"globals": "^17.15.0",
 		"jiti": "2.7.0",
 		"tslib": "^2.9.1",
 		"typescript": ">=6 <6.1",
-		"typescript-eslint": "^8.72.2",
-		"vitest": "^5.1.0"
+		"typescript-eslint": "^8.75.0",
+		"vitest": "^5.1.2"
 	},
 	"peerDependencies": {
 		"@codemirror/state": "^6",
@@ -34,10 +34,10 @@
 	},
 	"overrides": {
 		"moment": "^2.31.0",
-		"minimatch": "^11.0.1"
+		"minimatch": "^11.0.10"
 	},
 	"dependencies": {
-		"@anthropic-ai/claude-agent-sdk": "^0.3.322",
+		"@anthropic-ai/claude-agent-sdk": "^0.3.337",
 		"obsidian": "^1.13.1"
 	}
 }
