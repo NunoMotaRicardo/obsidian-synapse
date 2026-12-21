@@ -549,7 +549,8 @@ export class SessionSidebarController {
 			sessionId: this.view.view.currentSessionId,
 			session: this.view.view.currentSession,
 			messages: [...this.messages],
-			sessionToolGrants: new Set(this.view.view.sessionToolGrants),
+			// Not a copy: the conversation's permission handler holds this same object.
+			sessionToolGrants: this.view.view.sessionToolGrants,
 			isStreaming: this.view.view.isStreaming,
 			streamingContent: this.view.view.streamingContent,
 			streamingReasoning: this.view.view.streamingReasoning,
@@ -659,6 +660,10 @@ export class SessionSidebarController {
 		bg.detach();
 		this.view.view.activeSessions.delete(bg.sessionId);
 
+		// First, because both reset the reasoning text and plan that are restored below.
+		this.view.view.renderer.clearReasoningState();
+		this.view.view.renderer.clearTaskPanelState();
+
 		this.view.view.currentSession = bg.session;
 		this.view.view.currentSessionId = bg.sessionId;
 		this.messages = bg.messages;
@@ -679,8 +684,6 @@ export class SessionSidebarController {
 		this.view.view.streamingWrapperEl = null;
 		this.view.view.toolCallsContainer = null;
 		this.view.view.activeToolCalls.clear();
-		this.view.view.renderer.clearReasoningState();
-		this.view.view.renderer.clearTaskPanelState();
 
 		// Re-attach foreground event routing — from this statement on, `handleSessionEvent()`
 		// is the only listener for this `Session`, so nothing after this point can land in a
@@ -754,6 +757,13 @@ export class SessionSidebarController {
 		// ── Save current session to background (if streaming, keep it alive) ──
 		if (this.view.view.currentSession && this.view.view.currentSessionId) {
 			this.saveCurrentToBackground();
+		} else {
+			// Without an id it cannot be kept in the background, so stop it. The stale id is
+			// dropped too, so nothing sent while the next one loads can resume it.
+			this.view.view.unsubscribeEvents();
+			void this.view.view.currentSession?.disconnect().catch(() => {});
+			this.view.view.currentSession = null;
+			this.view.view.currentSessionId = null;
 		}
 
 		// Clear UI for the new session

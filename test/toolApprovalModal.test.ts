@@ -1,5 +1,6 @@
-import {describe, it, expect} from 'vitest';
-import {resolveToolApprovalPresentation} from '../src/modals/toolApprovalModal';
+import {describe, it, expect, vi} from 'vitest';
+import type {PermissionUpdate} from '../src/agentService';
+import {resolveToolApprovalPresentation, ToolApprovalModal, type ToolApprovalRequest} from '../src/modals/toolApprovalModal';
 
 // ---------------------------------------------------------------------------
 // resolveToolApprovalPresentation — the pure hint->presentation mapping for
@@ -68,5 +69,104 @@ describe('resolveToolApprovalPresentation', () => {
 		const omitted = resolveToolApprovalPresentation({});
 
 		expect(explicitFalse).toEqual(omitted);
+	});
+});
+
+interface FakeEl {
+	text: string;
+	children: FakeEl[];
+	click?: () => void;
+}
+
+function fakeElement(text = ''): FakeEl {
+	const el: FakeEl & Record<string, unknown> = {text, children: []};
+	const child = (opts?: {text?: string}) => {
+		const next = fakeElement(opts?.text);
+		el.children.push(next);
+		return next;
+	};
+	el.createEl = (_tag: string, opts?: {text?: string}) => child(opts);
+	el.createDiv = child;
+	el.createSpan = child;
+	el.appendText = (value: string) => { child({text: value}); };
+	el.addEventListener = (_type: string, handler: () => void) => { el.click = handler; };
+	el.empty = el.addClass = el.focus = () => {};
+	return el;
+}
+
+const flatten = (el: FakeEl): FakeEl[] => [el, ...el.children.flatMap(flatten)];
+
+function openModal(request: Partial<ToolApprovalRequest> = {}) {
+	const modal = new ToolApprovalModal({} as never, {toolName: 'Edit', input: {}, toolUseID: 't', ...request});
+	const content = fakeElement();
+	(modal as unknown as {contentEl: FakeEl}).contentEl = content;
+	modal.open();
+	modal.onOpen();
+	const button = (label: string) => flatten(content).find(e => e.text === label && e.click)!;
+	const text = () => flatten(content).map(e => e.text).join('');
+	return {modal, button, text};
+}
+
+const suggestions: PermissionUpdate[] = [
+	{type: 'setMode', mode: 'acceptEdits', destination: 'session'},
+	{type: 'addDirectories', directories: ['/outside'], destination: 'localSettings'},
+	{type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{toolName: 'Read', ruleContent: '//outside/**'}]},
+];
+
+describe('ToolApprovalModal: what an approval forwards', () => {
+	for (const label of ['Allow', 'Always allow']) {
+		it(`${label} forwards only the displayed allow rules, scoped to the session`, async () => {
+			const {modal, button, text} = openModal({suggestions});
+			expect(text()).toContain('Read(//outside/**)');
+			button(label).click!();
+
+			const {result} = await modal.promise;
+
+			expect(result).toMatchObject({behavior: 'allow'});
+			expect((result as {updatedPermissions?: unknown}).updatedPermissions).toEqual([{...suggestions[2], destination: 'session'}]);
+		});
+	}
+
+	it('omits updatedPermissions when nothing displayable was suggested', async () => {
+		const {modal, button} = openModal({suggestions: [suggestions[0]!]});
+		button('Allow').click!();
+
+		expect((await modal.promise).result).not.toHaveProperty('updatedPermissions');
+	});
+
+	it('says which other conversation is asking', () => {
+		expect(openModal({otherConversation: {name: 'Tidy notes'}}).text()).toContain('another conversation: Tidy notes');
+		expect(openModal().text()).not.toContain('another conversation');
+	});
+});
+
+describe('ToolApprovalModal: abort signal', () => {
+	it('denies and closes when the request is aborted while open', async () => {
+		const controller = new AbortController();
+		const {modal} = openModal({signal: controller.signal, suggestions});
+		const close = vi.spyOn(modal, 'close');
+
+		controller.abort();
+
+		expect(await modal.promise).toMatchObject({result: {behavior: 'deny'}, persistRules: []});
+		expect(close).toHaveBeenCalled();
+	});
+
+	it('persists nothing for an Always allow clicked after the abort', async () => {
+		const controller = new AbortController();
+		const {modal, button} = openModal({signal: controller.signal, suggestions});
+		controller.abort();
+		button('Always allow').click!();
+
+		expect((await modal.promise).persistRules).toEqual([]);
+	});
+
+	it('settles with a deny when the request was aborted before opening', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const modal = new ToolApprovalModal({} as never, {toolName: 'Edit', input: {}, toolUseID: 't', signal: controller.signal});
+		modal.open();
+
+		expect((await modal.promise).result.behavior).toBe('deny');
 	});
 });

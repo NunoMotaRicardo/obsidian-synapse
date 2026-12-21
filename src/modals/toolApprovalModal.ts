@@ -25,6 +25,18 @@ export interface ToolApprovalRequest {
 	 * updatedInput}` is offered.
 	 */
 	suppressAlwaysAllowRule?: boolean;
+	/** The SDK's cancel signal for this ask — once aborted, nothing can be approved. */
+	signal?: AbortSignal;
+	/** Set when the asking conversation is not the one on screen. */
+	otherConversation?: {name?: string};
+}
+
+/**
+ * The updates an approval may forward: only allow rules, which the modal lists. Anything else the
+ * CLI suggests (switching permission mode, adding directories) would change access unseen.
+ */
+function displayedUpdates(suggestions: PermissionUpdate[] = []): PermissionUpdate[] {
+	return sessionScopePermissions(suggestions.filter(u => u.type === 'addRules' && u.behavior === 'allow'));
 }
 
 /**
@@ -93,6 +105,19 @@ export class ToolApprovalModal extends Modal {
 		});
 	}
 
+	private readonly onAbort = () => {
+		this.finish({result: {behavior: 'deny', message: 'Request cancelled'}, persistRules: []});
+	};
+
+	open(): void {
+		if (this.request.signal?.aborted) {
+			this.onAbort();
+			return;
+		}
+		this.request.signal?.addEventListener('abort', this.onAbort);
+		super.open();
+	}
+
 	/**
 	 * Rule string(s) an **Always allow** click would persist — the same derivation
 	 * `extractAllowRuleStrings()` uses for the in-memory session accumulator (AC-4), so what's
@@ -127,6 +152,11 @@ export class ToolApprovalModal extends Modal {
 			info.createDiv({cls: 'synapse-approval-row', text: this.request.description});
 		}
 
+		if (this.request.otherConversation) {
+			const {name} = this.request.otherConversation;
+			info.createDiv({cls: 'synapse-approval-row', text: name ? `Asked by another conversation: ${name}` : 'Asked by another conversation.'});
+		}
+
 		// Show input details
 		const inputKeys = Object.keys(this.request.input);
 		if (inputKeys.length > 0) {
@@ -136,6 +166,8 @@ export class ToolApprovalModal extends Modal {
 
 		const rules = this.persistRuleStrings();
 		const presentation = resolveToolApprovalPresentation(this.request);
+		const updates = presentation.allowUpdatedPermissions ? displayedUpdates(this.request.suggestions) : [];
+		const forwarded = updates.length > 0 ? {updatedPermissions: updates} : {};
 
 		// Show the literal rule string(s) an "Always allow" click would persist, before the user
 		// can click it (issue #197) -- the CLI's own suggestion for an out-of-vault read can be a
@@ -144,7 +176,9 @@ export class ToolApprovalModal extends Modal {
 		const scopeInfo = contentEl.createDiv({cls: 'synapse-approval-info'});
 		const allowRow = scopeInfo.createDiv({cls: 'synapse-approval-row'});
 		allowRow.createEl('strong', {text: 'Allow'});
-		allowRow.appendText(' grants this tool for the current conversation only, and writes nothing to disk.');
+		allowRow.appendText(updates.length > 0
+			? ' approves this call and grants the rules listed below for the current conversation only. It writes nothing to disk.'
+			: ' approves this call only, and writes nothing to disk.');
 		if (presentation.showAlwaysAllow) {
 			const alwaysRow = scopeInfo.createDiv({cls: 'synapse-approval-row'});
 			alwaysRow.createEl('strong', {text: 'Always allow'});
@@ -167,9 +201,7 @@ export class ToolApprovalModal extends Modal {
 				result: {
 					behavior: 'allow',
 					updatedInput: this.request.input,
-					...(presentation.allowUpdatedPermissions && this.request.suggestions
-						? {updatedPermissions: sessionScopePermissions(this.request.suggestions)}
-						: {}),
+					...forwarded,
 				},
 				persistRules: [],
 			});
@@ -182,7 +214,7 @@ export class ToolApprovalModal extends Modal {
 					result: {
 						behavior: 'allow',
 						updatedInput: this.request.input,
-						...(this.request.suggestions ? {updatedPermissions: sessionScopePermissions(this.request.suggestions)} : {}),
+						...forwarded,
 					},
 					persistRules: rules,
 				});
@@ -200,15 +232,19 @@ export class ToolApprovalModal extends Modal {
 		(presentation.focusButton === 'deny' ? denyBtn : allowBtn).focus();
 	}
 
-	private finish(outcome: ToolApprovalOutcome): void {
+	private settle(outcome: ToolApprovalOutcome): void {
+		if (this.resolved) return;
 		this.resolved = true;
+		this.request.signal?.removeEventListener('abort', this.onAbort);
 		this.resolve(outcome);
+	}
+
+	private finish(outcome: ToolApprovalOutcome): void {
+		this.settle(outcome);
 		this.close();
 	}
 
 	onClose(): void {
-		if (!this.resolved) {
-			this.resolve({result: {behavior: 'deny', message: 'Denied by user'}, persistRules: []});
-		}
+		this.settle({result: {behavior: 'deny', message: 'Denied by user'}, persistRules: []});
 	}
 }
