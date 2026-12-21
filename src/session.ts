@@ -31,7 +31,7 @@ import {isCliVersionAtLeast} from './runtimeManager';
  * `total_cost_usd` on the terminal `result` message became cumulative (the whole
  * conversation's cost) instead of per-run — see `computeRunCostDelta()`.
  */
-const CUMULATIVE_COST_CLI_VERSION = '2.1.277';
+export const CUMULATIVE_COST_CLI_VERSION = '2.1.277';
 
 /**
  * Executes a query/stream operation with active cancellation and optional timeout.
@@ -368,6 +368,8 @@ export class Session {
 	private service: AgentService;
 	private config: Options;
 	private _sessionId = '';
+	/** Where this conversation is being shown, for the run ledger. */
+	surface: 'chat' | 'background' = 'chat';
 	/** The in-flight `send()`, or `null` between turns. */
 	private currentRun: SessionRun | null = null;
 	/**
@@ -541,6 +543,8 @@ export class Session {
 					prompt: options.prompt,
 					queryOptions: queryOpts,
 					app: options.app,
+					surface: () => this.surface,
+					costBaselineUsd: this.lastCumulativeCostUsd,
 				});
 				run.query = stream;
 
