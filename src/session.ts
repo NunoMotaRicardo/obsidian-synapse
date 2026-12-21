@@ -319,6 +319,14 @@ export type SessionEvent = {[K in keyof SessionEvents]: {type: K; data: SessionE
 
 // ── Session wrapper ─────────────────────────────────────────────
 
+/** State of one `send()` call, so a stop or a later run never acts on the wrong one. */
+interface SessionRun {
+	controller: AbortController;
+	query: Query | null;
+	/** Set by `abort()` before anything else: whatever the stream does afterwards was asked for. */
+	cancelled: boolean;
+}
+
 /**
  * Session wraps the Agent SDK's query() to provide a stateful session API
  * compatible with the chat panel. It:
@@ -332,17 +340,8 @@ export class Session {
 	private service: AgentService;
 	private config: Options;
 	private _sessionId = '';
-	private abortController: AbortController | null = null;
-	/** The in-flight query's `Query` handle, tracked so `abort()` can try a graceful `interrupt()` first. */
-	private currentQuery: Query | null = null;
-	/**
-	 * Set once `abort()`'s `Query.interrupt()` call resolves for the in-flight `send()`. The CLI
-	 * doesn't always end an interrupted turn with a clean, silent abort the way a hard
-	 * `AbortController.abort()` does — it can surface the interruption as a thrown "error result"
-	 * from the stream (`Claude Code returned an error result`). `send()`'s catch treats that the
-	 * same as the `AbortError` case (expected, not a failure to report) whenever this is set.
-	 */
-	private userInterruptRequested = false;
+	/** The in-flight `send()`, or `null` between turns. */
+	private currentRun: SessionRun | null = null;
 	/**
 	 * Capture-and-cache snapshot of `getContextUsage()`/`supportedCommands()`/`supportedAgents()`
 	 * (issue #130) — refreshed from `this.currentQuery` once per non-partial `assistant` message
@@ -388,6 +387,11 @@ export class Session {
 
 	get sessionId(): string {
 		return this._sessionId;
+	}
+
+	/** The id a `send()` from here would resume, including one seeded but not yet used. */
+	get resumeSessionId(): string | undefined {
+		return resolveResumeSessionId(this._sessionId, this.config.resume);
 	}
 
 	/**
@@ -480,9 +484,10 @@ export class Session {
 	 * SDK/session plumbing stays UI-agnostic), so `SynapseView` passes it per call.
 	 */
 	async send(options: {prompt: string; additionalDirectories?: string[]; timeoutMs?: number; app?: App}): Promise<void> {
-		this.abortController = new AbortController();
-		const controller = this.abortController;
-		this.userInterruptRequested = false;
+		const run: SessionRun = {controller: new AbortController(), query: null, cancelled: false};
+		this.currentRun = run;
+		// A stopped run can still be draining when the next one starts; it must stay silent.
+		const superseded = () => run.cancelled && this.currentRun !== run;
 
 		try {
 			await sendAndWaitWithAbort(async (ctrl) => {
@@ -490,7 +495,7 @@ export class Session {
 					...(this.config.additionalDirectories ?? []),
 					...(options.additionalDirectories ?? []),
 				]));
-				const resumeSessionId = resolveResumeSessionId(this._sessionId, this.config.resume);
+				const resumeSessionId = this.resumeSessionId;
 				const queryOpts: Options = {
 					...this.config,
 					abortController: ctrl,
@@ -503,16 +508,18 @@ export class Session {
 					queryOptions: queryOpts,
 					app: options.app,
 				});
-				this.currentQuery = stream;
+				run.query = stream;
 
 				try {
 					for await (const msg of stream) {
 						const sdkMsg = msg;
+						// The result still counts towards the cost baseline.
+						if (superseded() && sdkMsg.type !== 'result') continue;
 
 						// Capture session ID — announce it the first time so the view can
 						// name the session and update the sidebar (the id is unknown at
 						// Session construction time; it only arrives with the first message).
-						if ('session_id' in sdkMsg && typeof sdkMsg.session_id === 'string' && sdkMsg.session_id) {
+						if (!superseded() && 'session_id' in sdkMsg && typeof sdkMsg.session_id === 'string' && sdkMsg.session_id) {
 							const isNew = this._sessionId !== sdkMsg.session_id;
 							this._sessionId = sdkMsg.session_id;
 							if (isNew) {
@@ -523,7 +530,7 @@ export class Session {
 						// Convert SDKMessage to a SessionEvent, dispatching it directly (see
 						// convertToSessionEvent()'s doc comment for why it dispatches rather than
 						// returns).
-						this.convertToSessionEvent(sdkMsg);
+						this.convertToSessionEvent(sdkMsg, superseded());
 
 						// Capture-and-cache (issue #130): refresh context usage / supported
 						// commands / supported agents while the process is still known to be
@@ -531,9 +538,9 @@ export class Session {
 						// `refreshQueryMetadataCache()`'s doc comment for why the terminal
 						// `result` message is too late. Non-blocking of turn success: a
 						// rejected control request leaves `this.queryMetadata` unchanged.
-						if (sdkMsg.type === 'assistant' && this.currentQuery) {
+						if (sdkMsg.type === 'assistant' && run.query) {
 							this.queryMetadata = await refreshQueryMetadataCache(
-								this.currentQuery,
+								run.query,
 								this.queryMetadata,
 								(message) => debugTrace(message),
 							);
@@ -541,28 +548,26 @@ export class Session {
 						}
 					}
 				} finally {
-					this.currentQuery = null;
+					run.query = null;
 				}
 
 				// Dispatch session.idle when the stream ends
-				this.dispatch('session.idle', {});
-			}, {abortController: controller, timeoutMs: options.timeoutMs});
+				if (!superseded()) this.dispatch('session.idle', {});
+			}, {abortController: run.controller, timeoutMs: options.timeoutMs});
 		} catch (e) {
 			if (e instanceof Error && e.name === 'AbortError') {
 				// User aborted — this is expected
 				return;
 			}
-			if (this.userInterruptRequested) {
-				// The CLI surfaced the graceful interrupt() as a thrown "error result" rather
-				// than a clean AbortError — still an expected, user-initiated stop, not a
-				// failure to report (see the field comment on userInterruptRequested).
+			if (run.cancelled) {
+				// The CLI can surface a graceful interrupt() as a thrown "error result" rather
+				// than a clean AbortError — still an expected stop, not a failure to report.
 				return;
 			}
 			this.dispatch('session.error', {error: e instanceof Error ? e.message : String(e)});
 			throw e;
 		} finally {
-			this.abortController = null;
-			this.userInterruptRequested = false;
+			if (this.currentRun === run) this.currentRun = null;
 		}
 	}
 
@@ -583,18 +588,18 @@ export class Session {
 	 * this call, for long enough to outlive the SDK's own escalation timers, then restored.
 	 */
 	async abort(): Promise<void> {
-		const query = this.currentQuery;
-		if (query) {
+		const run = this.currentRun;
+		if (!run) return;
+		run.cancelled = true;
+		if (run.query) {
 			try {
-				await query.interrupt();
-				this.userInterruptRequested = true;
+				await run.query.interrupt();
 				return;
 			} catch {
 				// Fall through to the forced abort below.
 			}
 		}
-		if (!this.abortController) return;
-		abortWithSetTimeoutShim(this.abortController);
+		abortWithSetTimeoutShim(run.controller);
 	}
 
 	/**
@@ -631,7 +636,7 @@ export class Session {
 	 * typing — see `SessionEvent`'s doc comment for why the wrapped `{type, data}` shape is kept
 	 * only for the type-erased `onEventCallback` path.
 	 */
-	private convertToSessionEvent(msg: SDKMessage): void {
+	private convertToSessionEvent(msg: SDKMessage, superseded = false): void {
 		switch (msg.type) {
 			case 'assistant': {
 				const assistantMsg = msg;
@@ -743,7 +748,7 @@ export class Session {
 					this.lastCumulativeCostUsd = total;
 					this.dispatch('assistant.run_result', {totalCostUsd: runCostUsd, numTurns: resultMsg.num_turns});
 				}
-				if (resultMsg.is_error) {
+				if (resultMsg.is_error && !superseded) {
 					const raw = (resultMsg as {result?: string}).result;
 					const subtype = (resultMsg as {subtype?: string}).subtype;
 					const error = (typeof raw === 'string' && raw)

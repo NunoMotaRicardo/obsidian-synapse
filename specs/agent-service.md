@@ -212,7 +212,8 @@ Both are re-exported unchanged as part of `PermissionHandler`'s options (no new 
 `CanUseTool`'s own fields already carry them through this module's re-export). When
 `suppressAlwaysAllowRule` is set, `ToolApprovalModal` neither shows **Always allow** nor attaches
 `updatedPermissions` to a plain **Allow** — see `resolveToolApprovalPresentation()`'s doc comment
-in `toolApprovalModal.ts` for the full hint → presentation mapping, unit-tested in
+in `toolApprovalModal.ts` for the full hint → presentation mapping (the modal forwards only
+`addRules`/`'allow'` suggestions in `updatedPermissions`), unit-tested in
 `test/toolApprovalModal.test.ts`. `SynapseView.buildSessionConfig()`'s `permissionHandler` also
 skips the in-memory `sessionToolGrants` accumulation described below for the same ask, so nothing
 downstream re-derives a broader rule than the CLI itself ruled unsafe to persist.
@@ -639,8 +640,9 @@ seeding path other than its config — `sessionId` is a read-only getter. `synap
 toolbar config change); without carrying the outgoing session's id forward, the rebuilt
 `Session`'s first `send()` would omit `resume` and silently start a brand-new CLI conversation.
 
-`ensureSession()` fixes this by reading `currentSession.sessionId` **before** tearing the old
-session down, then passing it as `buildSessionConfig(opts.resume)` into the rebuilt
+`ensureSession()` fixes this by reading `currentSession.resumeSessionId` **before** tearing the
+old session down (not `sessionId`, which stays `''` until a first send, so a resumed conversation
+that has not sent yet would lose its history), then passing it as `buildSessionConfig(opts.resume)` into the rebuilt
 `SessionConfig`. `Session.send()` resolves the effective `resume` id via
 `resolveResumeSessionId(sessionId, configResume)`: the session's own captured `_sessionId` wins
 once it has one (set from the first message of *this* `Session` object); otherwise the
@@ -795,14 +797,13 @@ partial-message sends, zero `TypeError` on mid-stream interrupts via the gracefu
 `TypeError` with `globalThis.setTimeout` confirmed patched-then-restored when `interrupt()` is
 forced to fail (exercising the fallback).
 
-**`userInterruptRequested`:** unlike a hard `AbortController.abort()` — which the SDK always
-surfaces to `send()`'s `for await` loop as a clean `AbortError` — a graceful `Query.interrupt()`
-doesn't guarantee the interrupted turn ends silently; the CLI can end it with a thrown "error
-result" (`Claude Code returned an error result`) instead. Session tracks
-`userInterruptRequested` (set when `abort()`'s `interrupt()` call resolves, cleared at the start/end
-of each `send()`) so that case is treated the same as `AbortError` in `send()`'s catch — an
-expected, user-initiated stop, not a `session.error` to dispatch or rethrow. Verified: interrupting
-mid-stream no longer surfaces a `[synapse] Send error` console message or an in-chat error bubble.
+**Per-run state:** each `send()` owns its `AbortController`, `Query` handle and `cancelled` flag,
+and clears only its own on exit. `abort()` marks the current run cancelled first. This matters
+because a graceful `Query.interrupt()` doesn't guarantee the interrupted turn ends silently: the
+CLI can end it with a thrown "error result" (`Claude Code returned an error result`) instead, and a
+cancelled run treats that like `AbortError` — an expected stop, not a `session.error` to dispatch
+or rethrow. A cancelled run still draining after a newer `send()` has started dispatches no
+`session.idle`, `session.error` or stream events (only its cost result).
 
 ## Plan/task tracking — `TodoWrite` and `TaskCreate`/`TaskUpdate`
 
