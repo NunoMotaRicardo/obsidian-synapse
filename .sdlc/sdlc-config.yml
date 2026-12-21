@@ -22,8 +22,8 @@ github:
       ready: "e18bf179"
       in_progress: "47fc9ee4"
       in_review: "aba860b9"         # Coding sub-issue: PR in review | PM Request: Review (blocking)
-      # waiting / sign_off: add both options in the GitHub Projects UI, then re-read every ID.
-      # Until then the status:waiting and status:sign-off labels carry those states.
+      waiting: "c75266c8"           # PM Request only: merged, only time-bounded checks left
+      sign_off: "fdffcc7a"          # PM Request only: verified, awaiting the owner's close
       done: "98236657"
 
 folders:
