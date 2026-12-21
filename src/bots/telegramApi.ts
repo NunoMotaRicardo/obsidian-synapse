@@ -11,7 +11,7 @@
  * Reference: https://core.telegram.org/bots/api
  */
 
-import {requestUrl} from 'obsidian';
+import {requestUrl, type RequestUrlParam, type RequestUrlResponse} from 'obsidian';
 
 const TELEGRAM_API = 'https://api.telegram.org';
 
@@ -106,7 +106,6 @@ export interface TelegramMessage {
 export interface TelegramUpdate {
 	update_id: number;
 	message?: TelegramMessage;
-	edited_message?: TelegramMessage;
 }
 
 /** Telegram File object returned by getFile. */
@@ -123,10 +122,11 @@ interface TelegramApiResponse<T> {
 	result?: T;
 	description?: string;
 	error_code?: number;
+	parameters?: {retry_after?: number};
 }
 
 export class TelegramApiError extends Error {
-	constructor(public status: number, public description: string) {
+	constructor(public status: number, public description: string, public retryAfter?: number) {
 		super(`Telegram API error ${status}: ${description}`);
 		this.name = 'TelegramApiError';
 	}
@@ -169,18 +169,47 @@ export class TelegramApi implements TelegramApiLike {
 		this.baseUrl = `${TELEGRAM_API}/bot${token}`;
 	}
 
+	/**
+	 * `requestUrl` with error statuses returned rather than thrown, so Telegram's
+	 * error body can be read. The token is part of every URL, so a transport error
+	 * is replaced by a redacted copy (no `cause`, which would carry the original).
+	 */
+	private async request(params: RequestUrlParam): Promise<RequestUrlResponse> {
+		return Promise.resolve(requestUrl({...params, throw: false})).catch((e: unknown) => {
+			const message = e instanceof Error ? e.message : String(e);
+			throw new Error(this.token ? message.split(this.token).join('<token>') : message);
+		});
+	}
+
+	/** Parsed response body, or undefined when it isn't JSON (e.g. a proxy error page). */
+	private readBody<T>(resp: RequestUrlResponse): TelegramApiResponse<T> | undefined {
+		try {
+			return resp.json as TelegramApiResponse<T>;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private toError(resp: RequestUrlResponse, data: TelegramApiResponse<unknown> | undefined): TelegramApiError {
+		return new TelegramApiError(
+			data?.error_code ?? resp.status,
+			data?.description ?? 'Unknown error',
+			data?.parameters?.retry_after,
+		);
+	}
+
 	/** Call a Telegram Bot API method. */
 	private async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
 		const url = `${this.baseUrl}/${method}`;
-		const resp = await requestUrl({
+		const resp = await this.request({
 			url,
 			method: 'POST',
 			contentType: 'application/json',
 			body: params ? JSON.stringify(params) : undefined,
 		});
-		const data = resp.json as TelegramApiResponse<T>;
-		if (!data.ok) {
-			throw new TelegramApiError(data.error_code ?? resp.status, data.description ?? 'Unknown error');
+		const data = this.readBody<T>(resp);
+		if (!data?.ok) {
+			throw this.toError(resp, data);
 		}
 		return data.result as T;
 	}
@@ -199,7 +228,7 @@ export class TelegramApi implements TelegramApiLike {
 		return this.call<TelegramUpdate[]>('getUpdates', {
 			offset,
 			timeout,
-			allowed_updates: ['message', 'edited_message'],
+			allowed_updates: ['message'],
 		});
 	}
 
@@ -232,7 +261,10 @@ export class TelegramApi implements TelegramApiLike {
 	/** Download a file by its file_path (from getFile). Returns the file as an ArrayBuffer. */
 	async downloadFile(filePath: string): Promise<ArrayBuffer> {
 		const url = `${TELEGRAM_API}/file/bot${this.token}/${filePath}`;
-		const resp = await requestUrl({url});
+		const resp = await this.request({url});
+		if (resp.status >= 400) {
+			throw this.toError(resp, this.readBody(resp));
+		}
 		return resp.arrayBuffer;
 	}
 }

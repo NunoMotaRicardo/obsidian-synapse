@@ -3,7 +3,7 @@ import {requestUrl} from 'obsidian';
 import type {App} from 'obsidian';
 import type SynapsePlugin from '../src/main';
 import {TelegramBotService} from '../src/bots/telegramBot';
-import {TelegramApiError} from '../src/bots/telegramApi';
+import {TelegramApi, TelegramApiError} from '../src/bots/telegramApi';
 import type {TelegramApiLike, TelegramFile, TelegramMessage, TelegramUpdate, TelegramUser} from '../src/bots/telegramApi';
 import type {BotConnectionStatus} from '../src/bots/types';
 import {createMockApp} from './setup';
@@ -84,6 +84,8 @@ interface InlineChatCall {
 	profile?: string;
 	resume?: string;
 	abortController?: AbortController;
+	onEvent?: (msg: unknown) => void;
+	maxBudgetUsd?: number;
 }
 
 interface PendingGate {
@@ -97,6 +99,8 @@ class FakeTelegramApi implements TelegramApiLike {
 	readonly token: string;
 	getMeCalls = 0;
 	getMeError?: Error;
+	/** When set, getMe() parks on it — lets tests act while a connect is in progress. */
+	getMeGate?: Promise<void>;
 	getUpdatesCalls: Array<{offset?: number; timeout?: number}> = [];
 	/** Successful `sendMessage` calls only — a call that throws (a queued error) is *not* recorded; count every attempt via `sendMessageAttempts`. */
 	sentMessages: SentMessage[] = [];
@@ -110,10 +114,11 @@ class FakeTelegramApi implements TelegramApiLike {
 	downloadResponses: Record<string, ArrayBuffer> = {};
 
 	private pendingUpdates: TelegramUpdate[] = [];
-	private waitingPoll: {
+	/** Every long poll still parked, oldest first — a reconnect leaves the old one in flight. */
+	private waitingPolls: Array<{
 		resolve: (updates: TelegramUpdate[]) => void;
 		reject: (err: unknown) => void;
-	} | null = null;
+	}> = [];
 
 	constructor(token: string) {
 		this.token = token;
@@ -121,6 +126,7 @@ class FakeTelegramApi implements TelegramApiLike {
 
 	async getMe(): Promise<TelegramUser> {
 		this.getMeCalls++;
+		if (this.getMeGate) await this.getMeGate;
 		if (this.getMeError !== undefined) {
 			// Typed Error | undefined (only-throw-error) — tests store a real
 			// Error/TelegramApiError here, just like the real client throws.
@@ -139,29 +145,24 @@ class FakeTelegramApi implements TelegramApiLike {
 		// Park until pushUpdates()/failPendingPoll() — mirrors the real 30s
 		// long-poll without any test waiting on it.
 		return new Promise<TelegramUpdate[]>((resolve, reject) => {
-			this.waitingPoll = {resolve, reject};
+			this.waitingPolls.push({resolve, reject});
 		});
 	}
 
 	/** Program the next poll result (buffered even before the first getUpdates call). */
 	pushUpdates(updates: TelegramUpdate[]): void {
 		this.pendingUpdates.push(...updates);
-		const waiting = this.waitingPoll;
-		if (waiting) {
+		const waiting = this.waitingPolls.splice(0);
+		if (waiting.length > 0) {
 			const ready = this.pendingUpdates;
 			this.pendingUpdates = [];
-			this.waitingPoll = null;
-			waiting.resolve(ready);
+			for (const poll of waiting) poll.resolve(ready);
 		}
 	}
 
 	/** Reject an in-flight long-poll (exercises pollLoop's error/backoff path). */
 	failPendingPoll(error: Error): void {
-		const waiting = this.waitingPoll;
-		if (waiting) {
-			this.waitingPoll = null;
-			waiting.reject(error);
-		}
+		for (const poll of this.waitingPolls.splice(0)) poll.reject(error);
 	}
 
 	async sendMessage(params: SentMessage): Promise<TelegramMessage> {
@@ -211,6 +212,8 @@ interface Harness {
 	written: Array<{path: string; data: ArrayBuffer}>;
 	mkdirCalls: string[];
 	gate: (match: string) => void;
+	/** Messages the mock run streams to onEvent before it can park on a gate. */
+	onEvents: (events: unknown[]) => void;
 	releaseGate: (match: string) => void;
 	onReply: (make: (prompt: string) => {content: string | undefined; sessionId: string}) => void;
 	send: (msg: TelegramMessage) => void;
@@ -219,12 +222,13 @@ interface Harness {
 
 let currentHarness: Harness | null = null;
 
-function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): Harness {
+function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean; maxBudgetUsd?: number}): Harness {
 	const fake = new FakeTelegramApi('TEST_TOKEN');
 	const factoryTokens: string[] = [];
 	const statuses: BotConnectionStatus[] = [];
 	const inlineChatCalls: InlineChatCall[] = [];
 	const gates: PendingGate[] = [];
+	let events: unknown[] = [];
 	let makeReply: (prompt: string) => {content: string | undefined; sessionId: string} =
 		(prompt) => ({content: `reply: ${prompt}`, sessionId: 's1'});
 
@@ -258,6 +262,7 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 			telegramDefaultAgent: '',
 			reasoningEffort: '',
 			providerRequestTimeout: 0,
+			telegramMaxBudgetUsd: opts?.maxBudgetUsd ?? 0,
 		},
 		agentService: {
 			inlineChat: async (options: InlineChatCall) => {
@@ -266,7 +271,9 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 					profile: options.profile,
 					resume: options.resume,
 					abortController: options.abortController,
+					maxBudgetUsd: options.maxBudgetUsd,
 				});
+				for (const event of events) options.onEvent?.(event);
 				// Gates park this reply until the test releases the match — how the
 				// tests observe in-flight processing deterministically. Only the
 				// first matching call takes the gate, so use distinct match strings.
@@ -338,6 +345,9 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 		mkdirCalls,
 		gate,
 		releaseGate,
+		onEvents: list => {
+			events = list;
+		},
 		onReply: make => {
 			makeReply = make;
 		},
@@ -821,6 +831,477 @@ describe('TelegramBotService poll loop resilience', () => {
 		await flush();
 		expect(h.fake.getUpdatesCalls).toHaveLength(2);
 		expect(h.bot.status).toBe('connected');
+		errorSpy.mockRestore();
+	});
+});
+// ---------------------------------------------------------------------------
+// Disconnect, reset and connect races — stale work must be dropped.
+// ---------------------------------------------------------------------------
+
+function deferred(): {promise: Promise<void>; resolve: () => void} {
+	let resolve!: () => void;
+	const promise = new Promise<void>(r => {
+		resolve = r;
+	});
+	return {promise, resolve};
+}
+
+describe('TelegramBotService disconnect stops work', () => {
+	it('never runs messages that were still queued at disconnect, nor replies to the in-flight one', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.gate('msg one');
+		h.send(userMessage({text: 'msg one'}));
+		h.send(userMessage({text: 'msg two'}));
+		await flush();
+
+		h.bot.disconnect();
+		await h.bot.connect('TEST_TOKEN');
+		h.releaseGate('msg one');
+		await flush();
+
+		expect(h.inlineChatCalls).toHaveLength(1);
+		expect(h.sentMessages).toHaveLength(0);
+	});
+
+	it('discards updates delivered by a long poll that was in flight at disconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.bot.disconnect();
+		h.send(userMessage({text: 'too late'}));
+		await flush();
+		expect(h.inlineChatCalls).toHaveLength(0);
+	});
+
+	it('discards messages queued before /new', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.gate('msg one');
+		h.send(userMessage({text: 'msg one'}));
+		h.send(userMessage({text: 'msg two'}));
+		await flush();
+		h.send(userMessage({text: '/new'}));
+		await flush();
+		h.releaseGate('msg one');
+		await flush();
+
+		expect(h.inlineChatCalls).toHaveLength(1);
+		expect(h.sentMessages.map(m => m.text)).toEqual(['Session reset. Send a new message to start fresh.']);
+	});
+});
+
+describe('TelegramBotService connect races', () => {
+	it('does not start polling when disconnected during getMe', async () => {
+		const h = makeHarness();
+		const getMe = deferred();
+		h.fake.getMeGate = getMe.promise;
+		const connecting = h.bot.connect('TEST_TOKEN');
+		await flush();
+		h.bot.disconnect();
+		getMe.resolve();
+		await connecting;
+		await flush();
+
+		expect(h.fake.getUpdatesCalls).toHaveLength(0);
+		expect(h.bot.status).toBe('disconnected');
+	});
+
+	it('does not start polling when disconnected while configs load', async () => {
+		const h = makeHarness();
+		const configs = deferred();
+		vi.spyOn(h.bot, 'reloadConfigs').mockReturnValue(configs.promise);
+		const connecting = h.bot.connect('TEST_TOKEN');
+		await flush();
+		h.bot.disconnect();
+		configs.resolve();
+		await connecting;
+		await flush();
+
+		expect(h.fake.getUpdatesCalls).toHaveLength(0);
+		expect(h.bot.status).toBe('disconnected');
+	});
+
+	it('keeps a single poll loop when a second connect() arrives while connecting', async () => {
+		const h = makeHarness();
+		const getMe = deferred();
+		h.fake.getMeGate = getMe.promise;
+		const first = h.bot.connect('TEST_TOKEN');
+		const second = h.bot.connect('TEST_TOKEN');
+		getMe.resolve();
+		await Promise.all([first, second]);
+		await flush();
+
+		expect(h.fake.getUpdatesCalls).toHaveLength(1);
+		expect(h.bot.status).toBe('connected');
+	});
+
+	it('leaves one poll loop after disconnect then reconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.bot.disconnect();
+		await connectBot(h);
+		// Both the stale and the new poll resolve; only the new loop may poll again.
+		h.send(userMessage({text: 'once'}));
+		await flush();
+		expect(h.fake.getUpdatesCalls).toHaveLength(3);
+		expect(h.inlineChatCalls).toHaveLength(1);
+	});
+
+	it('clears the poll backoff timer on disconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.failPendingPoll(new Error('poll boom'));
+		await flush();
+		h.bot.disconnect();
+		expect(vi.getTimerCount()).toBe(0);
+		errorSpy.mockRestore();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Edited messages
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService edited messages', () => {
+	it('never re-runs a message because it was edited', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const edited = {update_id: nextUpdateId++, edited_message: userMessage({text: 'edited old text'})};
+		h.fake.pushUpdates([edited]);
+		await flush();
+		expect(h.inlineChatCalls).toHaveLength(0);
+		expect(h.sentMessages).toHaveLength(0);
+	});
+
+	it('does not ask Telegram for edited messages', async () => {
+		mockedRequestUrl.mockClear();
+		mockedRequestUrl.mockResolvedValueOnce({status: 200, json: {ok: true, result: []}} as never);
+		await new TelegramApi('TOKEN').getUpdates(0, 30);
+		const request = mockedRequestUrl.mock.calls[0]?.[0] as {body: string};
+		expect(JSON.parse(request.body)).toMatchObject({allowed_updates: ['message']});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Bot API errors and reply retries
+// ---------------------------------------------------------------------------
+
+const SECRET = '123456:SECRET-TOKEN';
+
+function rateLimit(seconds: number): TelegramApiError {
+	return new TelegramApiError(429, 'Too Many Requests: retry later', seconds);
+}
+
+describe('TelegramApi error handling', () => {
+	it('turns an error status body into a TelegramApiError with retry_after', async () => {
+		mockedRequestUrl.mockClear();
+		mockedRequestUrl.mockResolvedValueOnce({
+			status: 429,
+			json: {ok: false, error_code: 429, description: 'Too Many Requests', parameters: {retry_after: 7}},
+		} as never);
+		await expect(new TelegramApi(SECRET).getMe()).rejects.toMatchObject({
+			name: 'TelegramApiError', status: 429, description: 'Too Many Requests', retryAfter: 7,
+		});
+		expect(mockedRequestUrl).toHaveBeenCalledWith(expect.objectContaining({throw: false}));
+	});
+
+	it('reports a non-JSON error body by status', async () => {
+		mockedRequestUrl.mockResolvedValueOnce({
+			status: 502,
+			get json(): unknown {
+				throw new SyntaxError('not json');
+			},
+		} as never);
+		await expect(new TelegramApi(SECRET).getMe()).rejects.toMatchObject({name: 'TelegramApiError', status: 502});
+	});
+
+	it('rejects a failed file download instead of returning the error body', async () => {
+		mockedRequestUrl.mockResolvedValueOnce({status: 404, json: {ok: false, description: 'Not Found'}, arrayBuffer: new ArrayBuffer(9)} as never);
+		await expect(new TelegramApi(SECRET).downloadFile('a/b')).rejects.toMatchObject({status: 404});
+	});
+
+	it('keeps the bot token out of transport errors', async () => {
+		for (const call of [(a: TelegramApi) => a.getMe(), (a: TelegramApi) => a.downloadFile('a/b')]) {
+			mockedRequestUrl.mockRejectedValueOnce(new Error(`net::ERR_FAILED https://api.telegram.org/bot${SECRET}/x`));
+			const error = await call(new TelegramApi(SECRET)).then(() => null, (e: unknown) => e as Error);
+			expect(error?.message).toContain('net::ERR_FAILED');
+			expect(`${error?.message} ${error?.stack} ${String(error?.cause)}`).not.toContain(SECRET);
+		}
+	});
+});
+
+describe('TelegramBotService reply retries', () => {
+	it('waits retry_after and resends after a 429', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.fake.queuedSendMessageErrors.push(rateLimit(3));
+		h.send(userMessage());
+		await flush();
+		await vi.advanceTimersByTimeAsync(2999);
+		expect(h.fake.sendMessageAttempts).toBe(1);
+		await vi.advanceTimersByTimeAsync(2);
+		expect(h.sentMessages).toHaveLength(1);
+		expect(h.sentMessages[0]?.text).toContain('reply:');
+	});
+
+	it('gives up after a bounded number of retries', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.queuedSendMessageErrors.push(...Array.from({length: 20}, () => rateLimit(1)));
+		h.send(userMessage());
+		await vi.advanceTimersByTimeAsync(60_000);
+		// First try plus three retries, for the reply and again for the error notice.
+		expect(h.fake.sendMessageAttempts).toBe(8);
+		errorSpy.mockRestore();
+	});
+
+	it('does not wait out an unreasonably long retry_after, and logs the failure', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.queuedSendMessageErrors.push(rateLimit(3600), rateLimit(3600));
+		h.send(userMessage());
+		await flush();
+		expect(h.fake.sendMessageAttempts).toBe(2);
+		expect(errorSpy).toHaveBeenCalledWith('Synapse Telegram: failed to handle message', expect.any(TelegramApiError));
+		errorSpy.mockRestore();
+	});
+
+	it('resends without the reply id when the original message is gone', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.fake.queuedSendMessageErrors.push(new TelegramApiError(400, 'Bad Request: message to be replied not found'));
+		h.send(userMessage());
+		await flush();
+		expect(h.sentMessages).toHaveLength(1);
+		expect(h.sentMessages[0]?.reply_to_message_id).toBeUndefined();
+		expect(h.sentMessages[0]?.text).toContain('reply:');
+	});
+
+	it('abandons a pending retry on disconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.fake.queuedSendMessageErrors.push(rateLimit(30));
+		h.send(userMessage());
+		await flush();
+		h.bot.disconnect();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(h.fake.sendMessageAttempts).toBe(1);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Attachment failures
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService attachment failures', () => {
+	it('names the file that failed, in the chat and in the prompt', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.getFile = async () => {
+			throw new TelegramApiError(400, 'Bad Request: file is too big');
+		};
+		h.send(userMessage({text: 'read this', document: {file_id: 'doc', file_unique_id: 'd', file_name: 'huge.pdf'}}));
+		await flush();
+
+		expect(h.sentMessages[0]?.text).toContain('huge.pdf');
+		expect(h.sentMessages[0]?.text).toContain('file is too big');
+		expect(h.inlineChatCalls[0]?.prompt).toContain('huge.pdf');
+		expect(h.inlineChatCalls[0]?.prompt).toContain('could not be downloaded');
+		errorSpy.mockRestore();
+	});
+
+	it('treats a file Telegram gives no path for as failed', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.fileResponses['doc'] = {file_id: 'doc', file_unique_id: 'd'};
+		h.send(userMessage({text: 'read this', document: {file_id: 'doc', file_unique_id: 'd', file_name: 'lost.pdf'}}));
+		await flush();
+
+		expect(h.sentMessages[0]?.text).toContain('lost.pdf');
+		expect(h.inlineChatCalls[0]?.prompt).toContain('could not be downloaded');
+		errorSpy.mockRestore();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// /stop and /status
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService /stop', () => {
+	it('aborts the run, drops queued messages and keeps the session', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: 'earlier'}));
+		await flush();
+		h.gate('long job');
+		h.send(userMessage({text: 'long job'}));
+		h.send(userMessage({text: 'queued one'}));
+		await flush();
+		h.send(userMessage({text: '/stop'}));
+		await flush();
+		expect(h.inlineChatCalls[1]?.abortController?.signal.aborted).toBe(true);
+
+		h.releaseGate('long job');
+		h.send(userMessage({text: 'afterwards'}));
+		await flush();
+		expect(h.inlineChatCalls.map(c => c.prompt.split('\n')[0])).toEqual(['earlier', 'long job', 'afterwards']);
+		expect(h.inlineChatCalls[2]?.resume).toBe('s1');
+		expect(h.sentMessages.map(m => m.text?.split('\n')[0])).toEqual(['reply: earlier', 'Stopped.', 'reply: afterwards']);
+	});
+
+	it('says so when there is nothing to stop', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/stop'}));
+		await flush();
+		expect(h.sentMessages[0]?.text).toBe('Nothing to stop.');
+		expect(h.inlineChatCalls).toHaveLength(0);
+	});
+
+	it('keeps the session of a first run stopped before it returned', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.onEvents([{type: 'system', subtype: 'init', session_id: 'early'}]);
+		h.gate('long job');
+		h.send(userMessage({text: 'long job'}));
+		await flush();
+		h.send(userMessage({text: '/stop'}));
+		h.releaseGate('long job');
+		h.send(userMessage({text: 'afterwards'}));
+		await flush();
+		expect(h.inlineChatCalls[1]?.resume).toBe('early');
+	});
+});
+
+describe('TelegramBotService /status and /help', () => {
+	it('reports the run state, queue length, model and agent', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/status'}));
+		await flush();
+		expect(h.sentMessages[0]?.text).toBe('Run: idle\nQueued messages: 0\nModel: default\nAgent: Auto');
+
+		h.gate('long job');
+		h.send(userMessage({text: 'long job'}));
+		h.send(userMessage({text: 'next'}));
+		h.send(userMessage({text: 'next again'}));
+		await flush();
+		h.send(userMessage({text: '/status'}));
+		await flush();
+		expect(h.sentMessages[1]?.text).toContain('Run: active\nQueued messages: 2');
+	});
+
+	it('lists the new commands in /help', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/help'}));
+		await flush();
+		expect(h.sentMessages[0]?.text).toContain('/stop');
+		expect(h.sentMessages[0]?.text).toContain('/status');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Global cap on concurrent runs
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService concurrency cap', () => {
+	async function startThree(h: Harness): Promise<void> {
+		for (const [chatId, text] of [[1, 'job a'], [2, 'job b'], [3, 'job c'], [4, 'job d']] as const) {
+			h.gate(text);
+			h.send(userMessage({chatId, text}));
+		}
+		await flush();
+	}
+
+	const started = (h: Harness) => h.inlineChatCalls.map(c => c.prompt.split('\n')[0]);
+
+	it('runs at most two chats at once, in arrival order', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		await startThree(h);
+		expect(started(h)).toEqual(['job a', 'job b']);
+		h.releaseGate('job b');
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'job c']);
+		h.releaseGate('job a');
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'job c', 'job d']);
+	});
+
+	it('releases a waiting run that is stopped without using a slot', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		await startThree(h);
+		h.send(userMessage({chatId: 3, text: '/status'}));
+		h.send(userMessage({chatId: 3, text: '/stop'}));
+		await flush();
+		expect(h.sentMessages.map(m => m.text)).toEqual([expect.stringContaining('Run: idle\nQueued messages: 1'), 'Stopped.']);
+		h.releaseGate('job a');
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'job d']);
+	});
+
+	it('frees the slots of runs from a previous connection', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		await startThree(h);
+		h.bot.disconnect();
+		await connectBot(h);
+		for (const job of ['job a', 'job b']) h.releaseGate(job);
+		await flush();
+		h.send(userMessage({chatId: 5, text: 'after reconnect'}));
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'after reconnect']);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Spend cap and turn limit
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService run limits', () => {
+	it('passes no budget by default and the configured one when set', async () => {
+		const unlimited = makeHarness();
+		await connectBot(unlimited);
+		unlimited.send(userMessage());
+		await flush();
+		expect(unlimited.inlineChatCalls[0]?.maxBudgetUsd).toBeUndefined();
+		await unlimited.stop();
+
+		const capped = makeHarness({maxBudgetUsd: 0.5});
+		await connectBot(capped);
+		capped.send(userMessage());
+		await flush();
+		expect(capped.inlineChatCalls[0]?.maxBudgetUsd).toBe(0.5);
+	});
+
+	it.each([
+		['error_max_budget_usd', 'spend limit'],
+		['error_max_turns', 'turn limit'],
+	])('explains a %s result, whether the run returns or throws', async (subtype, wording) => {
+		const h = makeHarness({maxBudgetUsd: 0.5});
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.onEvents([{type: 'result', subtype, is_error: true, session_id: 's1'}]);
+		h.onReply(() => ({content: 'partial', sessionId: 's1'}));
+		h.send(userMessage());
+		await flush();
+		expect(h.sentMessages.map(m => m.text)).toEqual(['partial', expect.stringContaining(wording)]);
+
+		h.onReply(() => {
+			throw new Error('Claude Code returned an error result');
+		});
+		h.send(userMessage());
+		await flush();
+		expect(h.sentMessages).toHaveLength(3);
+		expect(h.sentMessages[2]?.text).toContain(wording);
+		expect(h.sentMessages[2]?.text).not.toContain('Error:');
 		errorSpy.mockRestore();
 	});
 });

@@ -192,7 +192,13 @@ export async function ensureFolder(app: App, path: string): Promise<void> {
 		current = current ? `${current}/${part}` : part;
 		const abs = app.vault.getAbstractFileByPath(current);
 		if (!abs) {
-			await app.vault.createFolder(current);
+			try {
+				await app.vault.createFolder(current);
+			} catch (e) {
+				// Another caller can create it between the check and this call.
+				const now = app.vault.getAbstractFileByPath(current);
+				if (!(now instanceof TFolder) && (now || !/already exists/i.test(String(e)))) throw e;
+			}
 		}
 	}
 }
