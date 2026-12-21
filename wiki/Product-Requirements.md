@@ -145,7 +145,7 @@ Requirement IDs are stable references for issues and reviews.
 |---|---|
 | SE-1 | Every conversation is saved and can be reopened with its history, including after restarting Obsidian. |
 | SE-2 | The session list supports **New session**, filter by type, sort, search by name, rename, and delete. |
-| SE-3 | A session keeps running in the background when the user switches to another. A green dot marks sessions still streaming. |
+| SE-3 | A session keeps running in the background when the user switches to another. A green dot marks sessions still streaming, run limits still apply, and a notice says when it ends. |
 | SE-4 | Search runs appear as their own session type. |
 
 ### 6.4 Tool approval and permissions
@@ -162,7 +162,7 @@ Requirement IDs are stable references for issues and reviews.
 | ID | Requirement |
 |---|---|
 | GR-1 | Optional **Turn limit** and **Token budget** stop an interactive chat run when exceeded and explain why in the chat. |
-| GR-2 | An optional **Dollar budget (USD)** is reported after a run completes. |
+| GR-2 | An optional **Dollar budget (USD)** stops a chat run that reaches it; the step in progress can take it slightly over. |
 | GR-3 | All guardrails default to off. A request timeout is configurable. |
 | GR-4 | The user can stop any run in flight. |
 
@@ -291,7 +291,7 @@ Requirement IDs are stable references for issues and reviews.
 
 - A reopened conversation replays messages and reasoning, but not the tool-call blocks from the
   original turns.
-- The dollar budget is reported after a run. It doesn't stop a run in flight.
+- A run can go slightly over the dollar budget before it stops.
 - The write lock covers only the plugin's own writes, not writes the agent makes through its tools
   or manual edits.
 - Telegram attachments aren't deleted automatically and may sync with the vault.
@@ -329,7 +329,6 @@ The plugin collects no telemetry, so success is judged from public and qualitati
   removed. One option is to rebuild them on SDK hooks.
 - **Subagent management for local models** and **voice with local models**.
 - **Replaying tool-call blocks** in reopened sessions.
-- **Enforcing the dollar budget** during a run, not only after it.
 
 ## Suggested reading
 

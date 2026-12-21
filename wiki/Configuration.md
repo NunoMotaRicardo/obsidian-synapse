@@ -29,7 +29,8 @@ Choose the default agent for the chat panel, inline editor operations, semantic 
 - automatic working-directory updates as you switch notes;
 - automatically attaching images embedded in the active note and the image limit;
 - request timeout; and
-- optional chat-run turn, token, and dollar guardrails. Turn and token limits can cancel a run; the dollar budget is reported after a run completes.
+- optional chat-run turn, token, and dollar guardrails. Each one stops a run that reaches it, including a conversation running in the background. A run can go slightly over the dollar budget before it stops.
+- **Background run notices** (on by default): a notice when a conversation you are not looking at finishes or fails.
 
 ## Tools
 
