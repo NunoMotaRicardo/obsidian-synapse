@@ -85,6 +85,7 @@ interface InlineChatCall {
 	resume?: string;
 	abortController?: AbortController;
 	onEvent?: (msg: unknown) => void;
+	maxBudgetUsd?: number;
 }
 
 interface PendingGate {
@@ -221,7 +222,7 @@ interface Harness {
 
 let currentHarness: Harness | null = null;
 
-function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): Harness {
+function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean; maxBudgetUsd?: number}): Harness {
 	const fake = new FakeTelegramApi('TEST_TOKEN');
 	const factoryTokens: string[] = [];
 	const statuses: BotConnectionStatus[] = [];
@@ -261,6 +262,7 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 			telegramDefaultAgent: '',
 			reasoningEffort: '',
 			providerRequestTimeout: 0,
+			telegramMaxBudgetUsd: opts?.maxBudgetUsd ?? 0,
 		},
 		agentService: {
 			inlineChat: async (options: InlineChatCall) => {
@@ -269,6 +271,7 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 					profile: options.profile,
 					resume: options.resume,
 					abortController: options.abortController,
+					maxBudgetUsd: options.maxBudgetUsd,
 				});
 				for (const event of events) options.onEvent?.(event);
 				// Gates park this reply until the test releases the match — how the
@@ -1255,5 +1258,50 @@ describe('TelegramBotService concurrency cap', () => {
 		h.send(userMessage({chatId: 5, text: 'after reconnect'}));
 		await flush();
 		expect(started(h)).toEqual(['job a', 'job b', 'after reconnect']);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Spend cap and turn limit
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService run limits', () => {
+	it('passes no budget by default and the configured one when set', async () => {
+		const unlimited = makeHarness();
+		await connectBot(unlimited);
+		unlimited.send(userMessage());
+		await flush();
+		expect(unlimited.inlineChatCalls[0]?.maxBudgetUsd).toBeUndefined();
+		await unlimited.stop();
+
+		const capped = makeHarness({maxBudgetUsd: 0.5});
+		await connectBot(capped);
+		capped.send(userMessage());
+		await flush();
+		expect(capped.inlineChatCalls[0]?.maxBudgetUsd).toBe(0.5);
+	});
+
+	it.each([
+		['error_max_budget_usd', 'spend limit'],
+		['error_max_turns', 'turn limit'],
+	])('explains a %s result, whether the run returns or throws', async (subtype, wording) => {
+		const h = makeHarness({maxBudgetUsd: 0.5});
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.onEvents([{type: 'result', subtype, is_error: true, session_id: 's1'}]);
+		h.onReply(() => ({content: 'partial', sessionId: 's1'}));
+		h.send(userMessage());
+		await flush();
+		expect(h.sentMessages.map(m => m.text)).toEqual(['partial', expect.stringContaining(wording)]);
+
+		h.onReply(() => {
+			throw new Error('Claude Code returned an error result');
+		});
+		h.send(userMessage());
+		await flush();
+		expect(h.sentMessages).toHaveLength(3);
+		expect(h.sentMessages[2]?.text).toContain(wording);
+		expect(h.sentMessages[2]?.text).not.toContain('Error:');
+		errorSpy.mockRestore();
 	});
 });

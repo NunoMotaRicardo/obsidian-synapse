@@ -348,6 +348,10 @@ export class TelegramBotService {
 		// Send typing indicator
 		const stopTyping = this.sendTypingLoop(chatId, threadId, cancelled);
 
+		const maxBudgetUsd = this.plugin.settings.telegramMaxBudgetUsd;
+		// Set when a limit ends the run, to explain it instead of showing a bare error.
+		let limitNotice: string | undefined;
+
 		try {
 			entry.lastActivity = Date.now();
 			entry.abortController = new AbortController();
@@ -399,11 +403,19 @@ export class TelegramBotService {
 				...(entry.sessionId ? {resume: entry.sessionId} : {}),
 				...config,
 				timeoutMs,
+				...(maxBudgetUsd > 0 ? {maxBudgetUsd} : {}),
 				abortController: entry.abortController,
 				// A run stopped with /stop never returns its session id, so take it early.
 				onEvent: (event) => {
 					if (!cancelled.aborted && event.type === 'system' && event.subtype === 'init') {
 						entry.sessionId = event.session_id;
+					}
+					// The SDK may throw right after such a result, so note it as it streams.
+					if (event.type === 'result' && event.subtype === 'error_max_budget_usd') {
+						limitNotice = `Stopped: this message reached its spend limit of $${maxBudgetUsd}. ` +
+							'Send a follow-up to continue, or change the limit under Settings → Claude Synapse → Bots.';
+					} else if (event.type === 'result' && event.subtype === 'error_max_turns') {
+						limitNotice = 'Stopped: this message reached the turn limit. Send a follow-up to continue.';
 					}
 				},
 			});
@@ -416,6 +428,9 @@ export class TelegramBotService {
 			if (content) {
 				await this.sendReply(chatId, threadId, content, msg.message_id, cancelled);
 			}
+			if (limitNotice) {
+				await this.sendReply(chatId, threadId, limitNotice, undefined, cancelled);
+			}
 
 		} catch (e) {
 			if (cancelled.aborted) return;
@@ -425,7 +440,7 @@ export class TelegramBotService {
 				entry.sessionId = '';
 			}
 			const errorText = e instanceof Error ? e.message : String(e);
-			await this.sendReply(chatId, threadId, `Error: ${errorText}`, undefined, cancelled);
+			await this.sendReply(chatId, threadId, limitNotice ?? `Error: ${errorText}`, undefined, cancelled);
 		} finally {
 			release();
 			entry.running = false;

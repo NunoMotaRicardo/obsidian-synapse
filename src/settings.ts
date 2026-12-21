@@ -100,10 +100,12 @@ export interface SynapseSettings {
 	telegramBotId: string;
 	/** Telegram Bot token (stored securely via local storage). */
 	telegramBotToken: string;
-	/** Comma-separated list of allowed Telegram user IDs. Empty = allow all. */
+	/** Comma-separated list of allowed Telegram user IDs. Empty refuses to connect. */
 	telegramAllowedUsers: string;
 	/** Default agent for Telegram bot sessions. */
 	telegramDefaultAgent: string;
+	/** Spend cap in USD for each Telegram message. 0 = no limit. */
+	telegramMaxBudgetUsd: number;
 	/** Custom request timeout in seconds (0 = use adaptive default). */
 	providerRequestTimeout?: number;
 
@@ -163,6 +165,7 @@ export const DEFAULT_SETTINGS: SynapseSettings = {
 	telegramBotToken: '',
 	telegramAllowedUsers: '',
 	telegramDefaultAgent: '',
+	telegramMaxBudgetUsd: 0,
 	providerRequestTimeout: 0,
 	loopTurnThreshold: 0,
 	loopTokenThreshold: 0,
@@ -898,6 +901,22 @@ export class SynapseSettingTab extends PluginSettingTab {
 				await this.plugin.saveSettings();
 			});
 		});
+
+		new Setting(panel)
+			.setName('Spend cap per message')
+			.setDesc('Maximum estimated cost in USD for answering one message. 0 means no limit.')
+			.addText(text => {
+				text.inputEl.type = 'number';
+				text.inputEl.min = '0';
+				text.inputEl.step = '0.1';
+				text.setPlaceholder('0')
+					.setValue(String(this.plugin.settings.telegramMaxBudgetUsd))
+					.onChange(async (value) => {
+						const amount = Number(value);
+						this.plugin.settings.telegramMaxBudgetUsd = Number.isFinite(amount) && amount > 0 ? amount : 0;
+						await this.plugin.saveSettings();
+					});
+			});
 	}
 
 }
