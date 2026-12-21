@@ -3,7 +3,7 @@ import {requestUrl} from 'obsidian';
 import type {App} from 'obsidian';
 import type SynapsePlugin from '../src/main';
 import {TelegramBotService} from '../src/bots/telegramBot';
-import {TelegramApiError} from '../src/bots/telegramApi';
+import {TelegramApi, TelegramApiError} from '../src/bots/telegramApi';
 import type {TelegramApiLike, TelegramFile, TelegramMessage, TelegramUpdate, TelegramUser} from '../src/bots/telegramApi';
 import type {BotConnectionStatus} from '../src/bots/types';
 import {createMockApp} from './setup';
@@ -945,5 +945,138 @@ describe('TelegramBotService connect races', () => {
 		h.bot.disconnect();
 		expect(vi.getTimerCount()).toBe(0);
 		errorSpy.mockRestore();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Edited messages
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService edited messages', () => {
+	it('never re-runs a message because it was edited', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const edited = {update_id: nextUpdateId++, edited_message: userMessage({text: 'edited old text'})};
+		h.fake.pushUpdates([edited as TelegramUpdate]);
+		await flush();
+		expect(h.inlineChatCalls).toHaveLength(0);
+		expect(h.sentMessages).toHaveLength(0);
+	});
+
+	it('does not ask Telegram for edited messages', async () => {
+		mockedRequestUrl.mockClear();
+		mockedRequestUrl.mockResolvedValueOnce({status: 200, json: {ok: true, result: []}} as never);
+		await new TelegramApi('TOKEN').getUpdates(0, 30);
+		const request = mockedRequestUrl.mock.calls[0]?.[0] as {body: string};
+		expect(JSON.parse(request.body)).toMatchObject({allowed_updates: ['message']});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Bot API errors and reply retries
+// ---------------------------------------------------------------------------
+
+const SECRET = '123456:SECRET-TOKEN';
+
+function rateLimit(seconds: number): TelegramApiError {
+	return new TelegramApiError(429, 'Too Many Requests: retry later', seconds);
+}
+
+describe('TelegramApi error handling', () => {
+	it('turns an error status body into a TelegramApiError with retry_after', async () => {
+		mockedRequestUrl.mockClear();
+		mockedRequestUrl.mockResolvedValueOnce({
+			status: 429,
+			json: {ok: false, error_code: 429, description: 'Too Many Requests', parameters: {retry_after: 7}},
+		} as never);
+		await expect(new TelegramApi(SECRET).getMe()).rejects.toMatchObject({
+			name: 'TelegramApiError', status: 429, description: 'Too Many Requests', retryAfter: 7,
+		});
+		expect(mockedRequestUrl).toHaveBeenCalledWith(expect.objectContaining({throw: false}));
+	});
+
+	it('reports a non-JSON error body by status', async () => {
+		mockedRequestUrl.mockResolvedValueOnce({
+			status: 502,
+			get json(): unknown {
+				throw new SyntaxError('not json');
+			},
+		} as never);
+		await expect(new TelegramApi(SECRET).getMe()).rejects.toMatchObject({name: 'TelegramApiError', status: 502});
+	});
+
+	it('rejects a failed file download instead of returning the error body', async () => {
+		mockedRequestUrl.mockResolvedValueOnce({status: 404, json: {ok: false, description: 'Not Found'}, arrayBuffer: new ArrayBuffer(9)} as never);
+		await expect(new TelegramApi(SECRET).downloadFile('a/b')).rejects.toMatchObject({status: 404});
+	});
+
+	it('keeps the bot token out of transport errors', async () => {
+		for (const call of [(a: TelegramApi) => a.getMe(), (a: TelegramApi) => a.downloadFile('a/b')]) {
+			mockedRequestUrl.mockRejectedValueOnce(new Error(`net::ERR_FAILED https://api.telegram.org/bot${SECRET}/x`));
+			const error = await call(new TelegramApi(SECRET)).then(() => null, (e: unknown) => e as Error);
+			expect(error?.message).toContain('net::ERR_FAILED');
+			expect(`${error?.message} ${error?.stack} ${String(error?.cause)}`).not.toContain(SECRET);
+		}
+	});
+});
+
+describe('TelegramBotService reply retries', () => {
+	it('waits retry_after and resends after a 429', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.fake.queuedSendMessageErrors.push(rateLimit(3));
+		h.send(userMessage());
+		await flush();
+		await vi.advanceTimersByTimeAsync(2999);
+		expect(h.fake.sendMessageAttempts).toBe(1);
+		await vi.advanceTimersByTimeAsync(2);
+		expect(h.sentMessages).toHaveLength(1);
+		expect(h.sentMessages[0]?.text).toContain('reply:');
+	});
+
+	it('gives up after a bounded number of retries', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.queuedSendMessageErrors.push(...Array.from({length: 20}, () => rateLimit(1)));
+		h.send(userMessage());
+		await vi.advanceTimersByTimeAsync(60_000);
+		// First try plus three retries, for the reply and again for the error notice.
+		expect(h.fake.sendMessageAttempts).toBe(8);
+		errorSpy.mockRestore();
+	});
+
+	it('does not wait out an unreasonably long retry_after, and logs the failure', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.queuedSendMessageErrors.push(rateLimit(3600), rateLimit(3600));
+		h.send(userMessage());
+		await flush();
+		expect(h.fake.sendMessageAttempts).toBe(2);
+		expect(errorSpy).toHaveBeenCalledWith('Synapse Telegram: failed to handle message', expect.any(TelegramApiError));
+		errorSpy.mockRestore();
+	});
+
+	it('resends without the reply id when the original message is gone', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.fake.queuedSendMessageErrors.push(new TelegramApiError(400, 'Bad Request: message to be replied not found'));
+		h.send(userMessage());
+		await flush();
+		expect(h.sentMessages).toHaveLength(1);
+		expect(h.sentMessages[0]?.reply_to_message_id).toBeUndefined();
+		expect(h.sentMessages[0]?.text).toContain('reply:');
+	});
+
+	it('abandons a pending retry on disconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.fake.queuedSendMessageErrors.push(rateLimit(30));
+		h.send(userMessage());
+		await flush();
+		h.bot.disconnect();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(h.fake.sendMessageAttempts).toBe(1);
 	});
 });

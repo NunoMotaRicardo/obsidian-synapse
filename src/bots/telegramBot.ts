@@ -30,6 +30,13 @@ const TG_MAX_LENGTH = 4096;
 /** Typing indicator interval (5s, Telegram recommends refreshing). */
 const TYPING_INTERVAL = 5000;
 
+/** Rate-limited sends are retried this often, and never wait longer than this. */
+const MAX_SEND_RETRIES = 3;
+const MAX_RETRY_AFTER_SECONDS = 60;
+
+/** Telegram's error when the message being replied to has been deleted. */
+const REPLY_TARGET_GONE = /repl(y|ied).*not found/i;
+
 interface ActiveBotSession {
 	sessionId: string;
 	lastActivity: number;
@@ -193,9 +200,10 @@ export class TelegramBotService {
 				if (signal.aborted) break;
 				for (const update of updates) {
 					this.offset = update.update_id + 1;
-					const msg = update.message ?? update.edited_message;
-					if (msg) {
-						void this.handleMessage(msg);
+					// Edits are ignored: fixing a typo must not run a request again.
+					if (update.message) {
+						void this.handleMessage(update.message)
+							.catch((e) => console.error('Synapse Telegram: failed to handle message', e));
 					}
 				}
 			} catch (e) {
@@ -342,7 +350,7 @@ export class TelegramBotService {
 			}
 
 			if (content) {
-				await this.sendReply(chatId, threadId, content, msg.message_id);
+				await this.sendReply(chatId, threadId, content, msg.message_id, cancelled);
 			}
 
 		} catch (e) {
@@ -353,7 +361,7 @@ export class TelegramBotService {
 				entry.sessionId = '';
 			}
 			const errorText = e instanceof Error ? e.message : String(e);
-			await this.sendReply(chatId, threadId, `Error: ${errorText}`);
+			await this.sendReply(chatId, threadId, `Error: ${errorText}`, undefined, cancelled);
 		} finally {
 			entry.abortController = null;
 			stopTyping();
@@ -415,34 +423,57 @@ export class TelegramBotService {
 
 	// ── Replies ──────────────────────────────────────────────────
 
-	private async sendReply(chatId: number, threadId: number | undefined, text: string, replyToMessageId?: number): Promise<void> {
-		if (!this.api) return;
+	/** Send `text`, split as needed. Stops as soon as `signal` (default: the connection) aborts. */
+	private async sendReply(
+		chatId: number,
+		threadId: number | undefined,
+		text: string,
+		replyToMessageId?: number,
+		signal: AbortSignal | undefined = this.connection?.signal,
+	): Promise<void> {
+		const api = this.api;
+		if (!api || !signal) return;
 
 		// Split long messages (Telegram max 4096 chars)
 		const chunks = this.splitMessage(text);
 		for (const chunk of chunks) {
+			await this.sendChunk(api, {
+				chat_id: chatId,
+				text: chunk,
+				...(threadId != null ? {message_thread_id: threadId} : {}),
+				...(replyToMessageId != null ? {reply_to_message_id: replyToMessageId} : {}),
+			}, signal);
+			// Only reply-to the first chunk
+			replyToMessageId = undefined;
+		}
+	}
+
+	private async sendChunk(
+		api: TelegramApiLike,
+		params: Parameters<TelegramApiLike['sendMessage']>[0],
+		signal: AbortSignal,
+	): Promise<void> {
+		let retries = 0;
+		let reparsed = false;
+		while (!signal.aborted) {
 			try {
-				await this.api.sendMessage({
-					chat_id: chatId,
-					text: chunk,
-					...(threadId != null ? {message_thread_id: threadId} : {}),
-					...(replyToMessageId != null ? {reply_to_message_id: replyToMessageId} : {}),
-				});
+				await api.sendMessage(params);
+				return;
 			} catch (e) {
-				// If markdown parsing fails, retry as plain text
-				if (e instanceof TelegramApiError && e.description.includes("can't parse")) {
-					await this.api.sendMessage({
-						chat_id: chatId,
-						text: chunk,
-						...(threadId != null ? {message_thread_id: threadId} : {}),
-						...(replyToMessageId != null ? {reply_to_message_id: replyToMessageId} : {}),
-					});
+				if (!(e instanceof TelegramApiError)) throw e;
+				const wait = e.retryAfter ?? 1;
+				if (e.description.includes("can't parse") && !reparsed) {
+					// If markdown parsing fails, retry as plain text
+					reparsed = true;
+				} else if (params.reply_to_message_id != null && REPLY_TARGET_GONE.test(e.description)) {
+					delete params.reply_to_message_id;
+				} else if (e.status === 429 && retries < MAX_SEND_RETRIES && wait <= MAX_RETRY_AFTER_SECONDS) {
+					retries++;
+					await sleep(wait * 1000, signal);
 				} else {
 					throw e;
 				}
 			}
-			// Only reply-to the first chunk
-			replyToMessageId = undefined;
 		}
 	}
 
