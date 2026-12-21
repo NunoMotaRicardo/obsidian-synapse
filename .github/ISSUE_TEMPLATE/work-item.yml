@@ -1,0 +1,110 @@
+name: Work Item
+description: "Maintainers: a buildable slice (feature, chore, refactor, or docs/config change)"
+labels: ["task"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Feature
+        - Chore / Refactor
+        - Docs / Config
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: 1–3 sentences stating what changes and why.
+      placeholder: What behavior or capability is being added or changed?
+    validations:
+      required: true
+
+  - type: textarea
+    id: refs
+    attributes:
+      label: Spec & Decision Refs
+      description: Exact links to specs/, decisions/, or plan item files to load as context. Write `none` if the repo has no specs/ folder.
+      placeholder: |
+        - `specs/<domain>.md`
+        - Decision: link only, never quote it (this repo is public)
+    validations:
+      required: false
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Layers, modules, or files touched, plus any explicit out-of-scope boundary.
+      placeholder: |
+        - Touches: ...
+        - Out of scope: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Testable behaviors (not implementation steps).
+      placeholder: |
+        - [ ] Given ..., when ..., then ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: tasks
+    attributes:
+      label: Tasks
+      description: Optional implementation checklist (only when steps are non-obvious).
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: false
+
+  - type: input
+    id: depends_on
+    attributes:
+      label: Depends On
+      description: Issue refs (`#N`, `owner/repo#N`) that must close first, or `none`.
+      value: "none"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: Estimated changed lines including tests and specs (about 60% of `implement.max_changed_loc` at most, leaving headroom for tester and reviewer commits). For runbooks, YAML or docs, count changed lines of those files.
+      options:
+        - "XS (<= 100 LOC)"
+        - "S (<= 250 LOC)"
+        - "M (<= 500 LOC)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: complexity
+    attributes:
+      label: Complexity
+      description: >
+        Low = one area, no contract/schema change. Medium = several files/areas or an existing
+        contract changes. High = new capability, schema/contract change across areas, or
+        security-relevant. Schema, shared-contract or security changes are at least Medium.
+      options:
+        - "Low"
+        - "Medium"
+        - "High"
+    validations:
+      required: true
+
+  - type: input
+    id: area
+    attributes:
+      label: Area
+      description: Area name from `.sdlc/areas/` (or `none` when the repo has no areas).
+      value: "none"
+    validations:
+      required: false

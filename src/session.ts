@@ -169,10 +169,10 @@ export function upsertSessionCostBaseline(
 /**
  * Cached, one-turn-stale snapshot of the three `Query` control-request answers a live
  * per-turn `Query` handle can serve (issue #130): context-window usage, the CLI's actual
- * slash-command list, and its actual subagent list. See
- * `.docs/decisions/2026-09-04-persistent-query-cache.md` for why this is capture-and-cache
- * rather than a persistent streaming-input `query()`, and exactly when during a turn the
- * capture is safe to attempt.
+ * slash-command list, and its actual subagent list.
+ * Captured and cached per turn, because one long-lived streaming-input `query()` would put
+ * session resume and abort at risk. Capture only works before the terminal `result` message
+ * is delivered; at or after it, the control requests reject.
  */
 export interface QueryMetadataCache {
 	contextUsage?: SDKControlGetContextUsageResponse;
@@ -347,8 +347,7 @@ export class Session {
 	 * Capture-and-cache snapshot of `getContextUsage()`/`supportedCommands()`/`supportedAgents()`
 	 * (issue #130) — refreshed from `this.currentQuery` once per non-partial `assistant` message
 	 * during `send()`, never touched otherwise. One turn stale by design; see
-	 * `refreshQueryMetadataCache()`'s doc comment and
-	 * `.docs/decisions/2026-09-04-persistent-query-cache.md`.
+	 * `refreshQueryMetadataCache()`'s doc comment.
 	 */
 	private queryMetadata: QueryMetadataCache = {};
 	/**

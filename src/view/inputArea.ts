@@ -17,7 +17,7 @@ const SKILL_NAME_CHAR = /[A-Za-z0-9_:-]/;
 
 /**
  * Input-area controller (composition refactor — formerly prototype injection into
- * `SynapseView`, `.docs/research/2026-09-11-view-composition-refactor.md`). Owns the
+ * `SynapseView`). Owns the
  * composer DOM it builds (state line, chips bars, textarea, slash-command skill popup)
  * and the editor selection-polling loop, and reaches the shared view state —
  * `attachments`, `activeNotePath`/`contextNotePath`, `activeSelection`, `cursorPosition`,

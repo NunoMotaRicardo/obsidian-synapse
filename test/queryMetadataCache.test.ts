@@ -4,8 +4,7 @@ import type {Query, SDKControlGetContextUsageResponse, SlashCommand, AgentInfo} 
 
 // ---------------------------------------------------------------------------
 // refreshQueryMetadataCache (issue #130) — capture-and-cache, not a persistent
-// query. See .docs/decisions/2026-09-04-persistent-query-cache.md for the full
-// decision and the empirical timing finding this function encodes: control
+// query. This function encodes an empirical timing finding: control
 // requests on a single-turn `query()`'s `Query` handle only succeed before the
 // terminal `result` message is delivered, never at or after it. Session.send()
 // calls this once per non-partial 'assistant' SDKMessage, each call

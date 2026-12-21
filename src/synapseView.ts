@@ -221,8 +221,7 @@ export class SynapseView extends ItemView implements ViewContext {
 
 	// ── Search panel state ───────────────────────────────────────
 	/**
-	 * Search tab controller (composition refactor,
-	 * `.docs/research/2026-09-11-view-composition-refactor.md` — owns all former
+	 * Search tab controller (composition refactor) — owns all former
 	 * `search*` view state (agent/model/skills/workingDir, the search DOM refs, the
 	 * live search sessions, `isSearching`). The view reaches it as `this.search.…`.
 	 */

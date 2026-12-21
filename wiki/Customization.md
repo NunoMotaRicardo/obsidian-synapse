@@ -5,10 +5,7 @@ Claude Synapse reads your customization artifacts from a `_synapse/` folder in y
 them to the Claude Agent SDK as a native plugin — so your agents, skills, and MCP tools are
 first-class SDK primitives, not a custom format layered on top.
 
-> This guide reflects the **Claude Agent SDK** codebase (post June 2026 migration). For the
-> history of the migration and the decisions behind it, see:
-> [`.docs/decisions/2026-06-28-claude-agent-sdk-migration.md`](../.docs/decisions/2026-06-28-claude-agent-sdk-migration.md)
-> and [`.docs/decisions/2026-06-29-native-sdk-customization-model.md`](../.docs/decisions/2026-06-29-native-sdk-customization-model.md).
+> This guide reflects the **Claude Agent SDK** codebase (post June 2026 migration).
 
 ---
 
@@ -370,10 +367,6 @@ configurations between machines.
 
 - [Starter kit](Starter-Kit.md) — the bundled agent and skills, and the setup workflow.
 - [`Local-Models-Ollama.md`](Local-Models-Ollama.md) — guide to configuring a local Ollama endpoint (including Ollama Cloud models and context-window tuning).
-- [`.docs/decisions/2026-06-29-native-sdk-customization-model.md`](../.docs/decisions/2026-06-29-native-sdk-customization-model.md) —
-  decision record explaining why this native SDK model replaced the old Copilot-era custom loader.
-- [`.docs/decisions/2026-06-28-claude-agent-sdk-migration.md`](../.docs/decisions/2026-06-28-claude-agent-sdk-migration.md) —
-  the migration decision that introduced the agent-first routing model.
 - [`specs/config-writer.md`](../specs/config-writer.md) — technical spec for config-writer
   (`writeSkill`, scans, tool-approval persistence).
 - [Claude Agent SDK documentation](https://docs.anthropic.com/en/docs/claude-code/sdk) —

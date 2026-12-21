@@ -18,7 +18,7 @@ const CWD_LABEL_MAX_CHARS = 14;
 
 /**
  * Config-toolbar controller (composition refactor — formerly prototype injection into
- * `SynapseView`, `.docs/research/2026-09-11-view-composition-refactor.md`). Owns the
+ * `SynapseView`). Owns the
  * toolbar DOM it builds (reasoning/tools buttons, the send button wiring, the debug
  * toggle, the context gauge) and reaches the shared view state — agents/models/skills,
  * `selectedAgent`/`selectedModel`, `enabledSkills`, `workingDir`, `configDirty`, and the

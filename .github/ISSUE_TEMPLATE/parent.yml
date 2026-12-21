@@ -1,0 +1,42 @@
+name: Parent Container (Epic / Feature / Task)
+description: "Maintainers: grouping issue tracked via sub-issues (not directly buildable)"
+body:
+  - type: dropdown
+    id: parent_type
+    attributes:
+      label: Type
+      description: Apply the matching label (`epic`, `feature-group`, or `task-group`; never `feature` or `task`, which are reserved for PM Requests and implementation tasks). Parents stay in Backlog, never Ready.
+      options:
+        - Feature (time-bounded capability)
+        - Epic (ongoing capability area)
+        - Task (operational or maintenance batch)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Goal
+      description: 2–3 sentences describing the outcome this container groups.
+    validations:
+      required: true
+
+  - type: textarea
+    id: refs
+    attributes:
+      label: Spec & Decision Refs
+      description: Relevant specs or decision links. Never quote private plans; this repo is public.
+      placeholder: |
+        - `specs/<module>.md`
+    validations:
+      required: false
+
+  - type: textarea
+    id: sequencing
+    attributes:
+      label: Child Issues & Sequencing
+      description: Link child issues as native GitHub sub-issues and summarize order or dependencies here.
+      placeholder: |
+        - [ ] #...
+    validations:
+      required: false
