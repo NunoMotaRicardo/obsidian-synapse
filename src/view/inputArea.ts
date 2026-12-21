@@ -382,7 +382,7 @@ export class InputAreaController {
 			const ic = tag.createSpan({cls: 'synapse-attachment-icon'});
 			setIcon(ic, typeIcon);
 			tag.createSpan({text: att.name, cls: 'synapse-attachment-name'});
-			const removeBtn = tag.createSpan({cls: 'synapse-attachment-remove'});
+			const removeBtn = tag.createEl('button', {cls: 'synapse-attachment-remove', attr: {type: 'button', 'aria-label': `Remove ${att.name}`}});
 			setIcon(removeBtn, 'x');
 			const idx = i;
 			removeBtn.addEventListener('click', () => {
@@ -426,7 +426,7 @@ export class InputAreaController {
 			menu.showAtMouseEvent(e);
 		});
 
-		const removeBtn = this.scopeBar.createSpan({cls: 'synapse-attachment-remove synapse-scope-remove'});
+		const removeBtn = this.scopeBar.createEl('button', {cls: 'synapse-attachment-remove synapse-scope-remove', attr: {type: 'button', 'aria-label': 'Remove scope'}});
 		setIcon(removeBtn, 'x');
 		removeBtn.addEventListener('click', () => {
 			this.view.view.scopePaths = [];
@@ -603,7 +603,7 @@ export class InputAreaController {
 				? `${sel.fileName}:${sel.startLine}`
 				: `${sel.fileName}:${sel.startLine}-${sel.endLine}`;
 			tag.createSpan({text: displayName, cls: 'synapse-attachment-name'});
-			const removeBtn = tag.createSpan({cls: 'synapse-attachment-remove'});
+			const removeBtn = tag.createEl('button', {cls: 'synapse-attachment-remove', attr: {type: 'button', 'aria-label': 'Remove selection'}});
 			setIcon(removeBtn, 'x');
 			removeBtn.addEventListener('click', (e) => {
 				e.stopPropagation();

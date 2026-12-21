@@ -155,22 +155,18 @@ export class ConfigToolbarController {
 		this.updateSourcesButton();
 
 		// Debug toggle on the right
-		this.debugBtnEl = lowerToolbar.createDiv({cls: 'synapse-debug-toggle', attr: {title: 'Show tool & token details'}});
+		this.debugBtnEl = lowerToolbar.createEl('button', {cls: 'synapse-toolbar-btn synapse-debug-toggle', attr: {type: 'button', title: 'Show tool & token details'}});
 		this.debugBtnEl.createSpan({cls: 'synapse-debug-label', text: 'Debug'});
-		const debugCheck = this.debugBtnEl.createEl('input', {type: 'checkbox', cls: 'synapse-debug-checkbox'});
-		debugCheck.checked = this.view.view.showDebugInfo;
-		this.debugBtnEl.toggleClass('is-active', this.view.view.showDebugInfo);
-		debugCheck.addEventListener('change', () => {
-			this.view.view.showDebugInfo = debugCheck.checked;
+		const reflectDebug = (): void => {
 			this.debugBtnEl.toggleClass('is-active', this.view.view.showDebugInfo);
+			this.debugBtnEl.setAttribute('aria-pressed', String(this.view.view.showDebugInfo));
+		};
+		reflectDebug();
+		this.debugBtnEl.addEventListener('click', () => {
+			this.view.view.showDebugInfo = !this.view.view.showDebugInfo;
+			reflectDebug();
 			setDebugEnabled(this.view.view.showDebugInfo);
 			this.view.chatContainer.toggleClass('synapse-hide-debug', !this.view.view.showDebugInfo);
-		});
-		this.debugBtnEl.addEventListener('click', (e) => {
-			if (e.target !== debugCheck) {
-				debugCheck.checked = !debugCheck.checked;
-				debugCheck.dispatchEvent(new Event('change'));
-			}
 		});
 	}
 

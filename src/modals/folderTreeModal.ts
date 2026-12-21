@@ -6,6 +6,8 @@ export class FolderTreeModal extends Modal {
 	private collapsed: Set<string>;
 	private searchInput!: HTMLInputElement;
 	private listContainer!: HTMLElement;
+	/** Folder whose toggle gets focus back after the tree is rebuilt. */
+	private refocusToggle: string | null = null;
 
 	constructor(app: App, currentPath: string, onSelect: (folder: TFolder) => void) {
 		super(app);
@@ -54,19 +56,14 @@ export class FolderTreeModal extends Modal {
 		const rootRow = this.listContainer.createDiv({cls: 'synapse-scope-item'});
 		if (this.currentPath === '') rootRow.addClass('is-active');
 
-		const toggle = rootRow.createSpan({cls: 'synapse-scope-toggle'});
-		setIcon(toggle, this.collapsed.has('/') ? 'chevron-right' : 'chevron-down');
-		toggle.addEventListener('click', (e) => {
-			e.stopPropagation();
-			if (this.collapsed.has('/')) this.collapsed.delete('/');
-			else this.collapsed.add('/');
-			this.renderTree();
-		});
+		this.renderToggle(rootRow, '/', this.app.vault.getName());
 
-		const iconSpan = rootRow.createSpan({cls: 'synapse-scope-icon'});
+		// The row handles the click; the button makes it reachable by keyboard.
+		const pick = rootRow.createEl('button', {cls: 'synapse-scope-pick', attr: {type: 'button'}});
+		const iconSpan = pick.createSpan({cls: 'synapse-scope-icon'});
 		setIcon(iconSpan, 'vault');
 
-		rootRow.createSpan({text: this.app.vault.getName(), cls: 'synapse-scope-name synapse-scope-root-name'});
+		pick.createSpan({text: this.app.vault.getName(), cls: 'synapse-scope-name synapse-scope-root-name'});
 
 		rootRow.addEventListener('click', () => {
 			this.onSelect(root);
@@ -94,22 +91,16 @@ export class FolderTreeModal extends Modal {
 
 			const hasSubfolders = child.children.some(c => c instanceof TFolder && !c.name.startsWith('.'));
 			if (hasSubfolders) {
-				const toggle = row.createSpan({cls: 'synapse-scope-toggle'});
-				setIcon(toggle, this.collapsed.has(child.path) ? 'chevron-right' : 'chevron-down');
-				toggle.addEventListener('click', (e) => {
-					e.stopPropagation();
-					if (this.collapsed.has(child.path)) this.collapsed.delete(child.path);
-					else this.collapsed.add(child.path);
-					this.renderTree();
-				});
+				this.renderToggle(row, child.path, child.name);
 			} else {
 				row.createSpan({cls: 'synapse-scope-toggle synapse-scope-toggle-spacer'});
 			}
 
-			const iconEl = row.createSpan({cls: 'synapse-scope-icon'});
+			const pick = row.createEl('button', {cls: 'synapse-scope-pick', attr: {type: 'button'}});
+			const iconEl = pick.createSpan({cls: 'synapse-scope-icon'});
 			setIcon(iconEl, 'folder');
 
-			row.createSpan({text: child.name, cls: 'synapse-scope-name'});
+			pick.createSpan({text: child.name, cls: 'synapse-scope-name'});
 
 			row.addEventListener('click', () => {
 				this.onSelect(child);
@@ -119,6 +110,26 @@ export class FolderTreeModal extends Modal {
 			if (hasSubfolders && !this.collapsed.has(child.path)) {
 				this.renderFolder(child, parent, depth + 1, filter);
 			}
+		}
+	}
+
+	private renderToggle(row: HTMLElement, key: string, name: string): void {
+		const collapsed = this.collapsed.has(key);
+		const toggle = row.createEl('button', {
+			cls: 'synapse-scope-toggle',
+			attr: {type: 'button', 'aria-label': `${collapsed ? 'Expand' : 'Collapse'} ${name}`, 'aria-expanded': String(!collapsed)},
+		});
+		setIcon(toggle, collapsed ? 'chevron-right' : 'chevron-down');
+		toggle.addEventListener('click', (e) => {
+			e.stopPropagation();
+			if (this.collapsed.has(key)) this.collapsed.delete(key);
+			else this.collapsed.add(key);
+			this.refocusToggle = key;
+			this.renderTree();
+		});
+		if (this.refocusToggle === key) {
+			this.refocusToggle = null;
+			toggle.focus();
 		}
 	}
 

@@ -589,7 +589,7 @@ export class SynapseView extends ItemView implements ViewContext {
 			{id: 'search', label: 'Search'},
 		];
 		for (const tab of tabs) {
-			const btn = this.tabBarEl.createDiv({cls: 'synapse-masthead-tab synapse-tab synapse-label-base' + (tab.id === this.activeTab ? ' is-active' : '')});
+			const btn = this.tabBarEl.createEl('button', {cls: 'synapse-masthead-tab synapse-tab synapse-label-base' + (tab.id === this.activeTab ? ' is-active' : ''), attr: {type: 'button'}});
 			btn.dataset.tab = tab.id;
 			btn.createSpan({cls: 'synapse-masthead-tab-label', text: tab.label});
 			btn.addEventListener('click', () => this.switchTab(tab.id));
