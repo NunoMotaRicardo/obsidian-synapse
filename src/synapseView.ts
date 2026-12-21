@@ -96,8 +96,17 @@ export class SynapseView extends ItemView implements ViewContext {
 	 * rebuild; grants added mid-conversation (no rebuild) reach the live `Session` via
 	 * `Session.applyToolGrants()` instead (see the permission handler in
 	 * `buildSessionConfig()`).
+	 *
+	 * One `Set` object per conversation: it moves to the background and back with it, and its
+	 * identity is how late callbacks tell whether their conversation is still in front.
 	 */
 	sessionToolGrants: Set<string> = new Set();
+	/** Latest `Session` of each conversation, so a late approval reaches the one that asked. */
+	private readonly grantSessions = new WeakMap<Set<string>, Session>();
+	/** The `Session` build in progress for a conversation — see `ensureSession()`. */
+	private readonly sessionBuilds = new WeakMap<Set<string>, Promise<Session | null>>();
+	/** The latest `handleSend()` of each conversation, so Stop can cancel it before the query starts. */
+	private readonly pendingSends = new WeakMap<Set<string>, {cancelled: boolean}>();
 	/**
 	 * Last successful `supportedCommands()`/`supportedAgents()` capture (#130), held here
 	 * rather than read only from `currentSession` (#163).
@@ -820,6 +829,12 @@ export class SynapseView extends ItemView implements ViewContext {
 		const prompt = rawInput;
 		const displayPrompt = rawInput;
 
+		// The user can switch conversations or press Stop during any await below.
+		const conversation = this.sessionToolGrants;
+		const run = {cancelled: false};
+		this.pendingSends.set(conversation, run);
+		const isForeground = () => this.sessionToolGrants === conversation;
+
 		// Native `/model` (issue #279): no session work, no CLI round-trip.
 		const modelArg = parseModelCommand(rawInput);
 		if (modelArg !== undefined) {
@@ -906,9 +921,17 @@ export class SynapseView extends ItemView implements ViewContext {
 			}
 		}
 
+		// Superseded while reading the note: nothing has been shown or consumed yet.
+		if (!isForeground() || this.pendingSends.get(conversation) !== run) return;
+
 		const currentScopePaths = isSlashCommand ? [] : [...this.scopePaths];
 
 		const sendPrompt = prompt;
+		// Read now: after a switch these describe the other conversation.
+		const workingDirectory = this.getWorkingDirectory();
+		const effectiveAgentName = this.selectedAgent;
+		const cursorPosition = this.cursorPosition;
+		const activeSelection = this.activeSelection;
 
 		// Update UI
 		this.renderer.addUserMessage(displayPrompt, currentAttachments, currentScopePaths);
@@ -936,7 +959,12 @@ export class SynapseView extends ItemView implements ViewContext {
 		this.runAutoCancelled = false;
 
 		try {
-			await this.ensureSession();
+			const session = await this.ensureSession();
+			if (run.cancelled) return;
+			if (!session) {
+				this.returnUnsentPrompt(rawInput);
+				return;
+			}
 
 			// Remember the first prompt so the session can be named once the SDK
 			// assigns a session id (delivered via the 'session.init' event during
@@ -958,23 +986,22 @@ export class SynapseView extends ItemView implements ViewContext {
 			// `systemPrompt.append` (built once, session-stable, in `buildSessionConfig()`) —
 			// a change here only costs this turn's own tokens instead of invalidating the
 			// cached prefix and everything behind it.
-			const effectiveAgentName = this.selectedAgent;
 			const turnContext = isSlashCommand ? '' : buildTurnContextBlock({
 				app: this.app,
 				vaultRoot: vaultBasePath.replace(/\\/g, '/'),
 				activeNotePath: contextNotePath ?? undefined,
-				workingDirectory: this.getWorkingDirectory().replace(/\\/g, '/'),
+				workingDirectory: workingDirectory.replace(/\\/g, '/'),
 				agentName: effectiveAgentName || 'Auto',
 			});
 
 			const fullPrompt = isSlashCommand
 				? sendPrompt
-				: buildPrompt(sendPrompt, currentAttachments, this.cursorPosition, this.activeSelection, vaultBasePath, blobPaths, currentScopePaths) + turnContext;
+				: buildPrompt(sendPrompt, currentAttachments, cursorPosition, activeSelection, vaultBasePath, blobPaths, currentScopePaths) + turnContext;
 			const additionalDirectories = computeAdditionalDirectories({
 				attachments: currentAttachments,
 				blobPaths,
 				vaultBasePath,
-				workingDirectory: this.getWorkingDirectory(),
+				workingDirectory,
 				scopePaths: currentScopePaths,
 				app: this.app,
 			});
@@ -986,29 +1013,34 @@ export class SynapseView extends ItemView implements ViewContext {
 			// bridging to do: the CLI's own session owns the transcript.
 			const promptForSend = fullPrompt;
 
+			if (run.cancelled) return;
+			// Still this conversation's run if it moved to the background; otherwise it was
+			// disconnected when the user left, and sending would orphan it.
+			if (!isForeground() && ![...this.activeSessions.values()].some(bg => bg.session === session)) {
+				this.returnUnsentPrompt(rawInput);
+				return;
+			}
+
+			const message = {
+				prompt: promptForSend,
+				...(additionalDirectories.length > 0 ? {additionalDirectories} : {}),
+			};
 			try {
-				await this.currentSession!.send({
-					prompt: promptForSend,
-					...(additionalDirectories.length > 0 ? {additionalDirectories} : {}),
-				});
+				await session.send(message);
 			} catch (sendErr) {
 				// If the session is stale (e.g. SDK restarted), invalidate and retry once
-				if (String(sendErr).includes('Session not found')) {
-					this.unsubscribeEvents();
-					this.currentSession = null;
-					this.currentSessionId = null;
-					this.configDirty = true;
-					await this.ensureSession();
-					this.registerSessionEvents();
-					await this.currentSession!.send({
-						prompt: promptForSend,
-						...(additionalDirectories.length > 0 ? {additionalDirectories} : {}),
-					});
-				} else {
-					throw sendErr;
-				}
+				if (!String(sendErr).includes('Session not found') || !isForeground() || run.cancelled) throw sendErr;
+				this.unsubscribeEvents();
+				this.currentSession = null;
+				this.currentSessionId = null;
+				this.configDirty = true;
+				const fresh = await this.ensureSession();
+				if (!fresh || run.cancelled) return;
+				await fresh.send(message);
 			}
 		} catch (e) {
+			// A background run records its own errors; a stopped one has nothing to report.
+			if (!isForeground() || run.cancelled) return;
 			this.renderer.finalizeStreamingMessage();
 			// DEBUG: log full error with stack trace
 			console.error('[synapse] Send error:', e);
@@ -1024,6 +1056,12 @@ export class SynapseView extends ItemView implements ViewContext {
 				this.renderer.addInfoMessage(this.formatErrorForChat(String(e)));
 			}
 		}
+	}
+
+	/** Give back a prompt that was never sent because its conversation is gone. */
+	private returnUnsentPrompt(text: string): void {
+		if (!this.inputEl.value) this.inputEl.value = text;
+		new Notice('Synapse: message not sent because you switched conversations before it started.');
 	}
 
 	/** Native `/model [name]` (issue #279): show or change the footer model selection. */
@@ -1048,11 +1086,16 @@ export class SynapseView extends ItemView implements ViewContext {
 	}
 
 	async handleAbort(): Promise<void> {
+		const conversation = this.sessionToolGrants;
+		const run = this.pendingSends.get(conversation);
+		if (run) run.cancelled = true;
+
 		if (this.currentSession) {
 			try {
 				await this.currentSession.abort();
 			} catch { /* ignore */ }
 		}
+		if (this.sessionToolGrants !== conversation) return;
 
 		// If no content was streamed yet, replace "Thinking..." with "Cancelled"
 		if (!this.streamingContent && this.streamingBodyEl) {
@@ -1104,16 +1147,38 @@ export class SynapseView extends ItemView implements ViewContext {
 
 	// ── Session management ───────────────────────────────────────
 
-	async ensureSession(): Promise<void> {
-		if (this.currentSession && !this.configDirty) return;
+	/**
+	 * The foreground conversation's `Session`, building or rebuilding it if needed. `null` when
+	 * the user moved to another conversation meanwhile; nothing is adopted then.
+	 */
+	async ensureSession(): Promise<Session | null> {
+		const conversation = this.sessionToolGrants;
+		// One build at a time: a second one would start from the half-torn-down state.
+		const inFlight = this.sessionBuilds.get(conversation);
+		if (inFlight) {
+			await inFlight.catch(() => {});
+			return this.sessionToolGrants === conversation ? this.ensureSession() : null;
+		}
+		if (this.currentSession && !this.configDirty) return this.currentSession;
 
+		const build = this.buildSession(conversation);
+		this.sessionBuilds.set(conversation, build);
+		try {
+			return await build;
+		} finally {
+			this.sessionBuilds.delete(conversation);
+		}
+	}
+
+	private async buildSession(conversation: Set<string>): Promise<Session | null> {
 		// Carry the conversation across a configDirty rebuild: the outgoing session's
 		// sessionId (once it has one — a session that never sent a message has none to
 		// carry) is threaded through as `resume` on the rebuilt config below. Without
 		// this, the new Session() starts with an empty `_sessionId` and no seeding path,
 		// so send() silently omits `resume` and the conversation is lost on every config
 		// change (issue #104).
-		const resumeSessionId = this.currentSession?.sessionId || undefined;
+		// `currentSessionId` covers a previous rebuild that failed after the teardown.
+		const resumeSessionId = this.currentSession?.resumeSessionId ?? this.currentSessionId ?? undefined;
 		// Carry the outgoing session's cost-delta baseline across the rebuild too (issue
 		// #264 AC-4) — without this, the rebuilt Session's first `result` would have no
 		// `lastCumulativeCostUsd` to diff against and would report the whole resumed
@@ -1121,13 +1186,15 @@ export class SynapseView extends ItemView implements ViewContext {
 		const initialCumulativeCostUsd = this.currentSession?.cumulativeCostUsd;
 
 		// Tear down existing session
-		if (this.currentSession) {
+		const outgoing = this.currentSession;
+		if (outgoing) {
 			this.unsubscribeEvents();
-			try {
-				await this.currentSession.disconnect();
-			} catch { /* ignore */ }
 			this.currentSession = null;
+			try {
+				await outgoing.disconnect();
+			} catch { /* ignore */ }
 		}
+		if (this.sessionToolGrants !== conversation) return null;
 
 		const sessionConfig = this.buildSessionConfig({
 			model: this.selectedModel || undefined,
@@ -1135,16 +1202,22 @@ export class SynapseView extends ItemView implements ViewContext {
 			resume: resumeSessionId,
 		});
 
-		this.earlyEventBuffer = [];
+		// The callback outlives this build, so it only ever feeds its own buffer: a session left
+		// running in the background must not leak events into the next one's replay.
+		const buffer: SessionEvent[] = [];
+		this.earlyEventBuffer = buffer;
 		const onEvent = (event: SessionEvent) => {
-			if (this.earlyEventBuffer !== EMPTY_EVENT_BUFFER) {
-				(this.earlyEventBuffer as SessionEvent[]).push(event);
-			}
+			if (this.earlyEventBuffer === buffer) buffer.push(event);
 		};
-		this.currentSession = await this.plugin.agentService!.createSession(sessionConfig, onEvent, initialCumulativeCostUsd);
+		const session = await this.plugin.agentService!.createSession(sessionConfig, onEvent, initialCumulativeCostUsd);
+		if (this.sessionToolGrants !== conversation) {
+			void session.disconnect().catch(() => {});
+			return null;
+		}
+		this.currentSession = session;
 		// For a brand-new session the id is unknown until the first send() streams a
 		// message; 'session.init' delivers it (handled in handleSessionEvent).
-		this.currentSessionId = this.currentSession.sessionId || null;
+		this.currentSessionId = session.resumeSessionId ?? null;
 
 		this.configDirty = false;
 		this.registerSessionEvents();
@@ -1165,6 +1238,7 @@ export class SynapseView extends ItemView implements ViewContext {
 			});
 		}
 		this.sidebar.renderSessionList();
+		return session;
 	}
 
 	/** Central event dispatcher — used by both onEvent (early) and typed handlers. */
@@ -1352,6 +1426,7 @@ export class SynapseView extends ItemView implements ViewContext {
 	registerSessionEvents(): void {
 		if (!this.currentSession) return;
 		const session = this.currentSession;
+		this.grantSessions.set(this.sessionToolGrants, session);
 
 		// Replay any events that arrived via onEvent before typed handlers were registered
 		const buffered = this.earlyEventBuffer;
@@ -1427,14 +1502,15 @@ export class SynapseView extends ItemView implements ViewContext {
 		if (this.currentSession && this.currentSessionId) {
 			this.sidebar.saveCurrentToBackground();
 		} else {
-			// No active session handle, just clean up
+			// Without an id it cannot be kept in the background, so stop it.
 			this.unsubscribeEvents();
+			void this.currentSession?.disconnect().catch(() => {});
 			this.currentSession = null;
 		}
 		this.currentSessionId = null;
 		this.pendingSessionLabel = null;
 		this.messages = [];
-		this.sessionToolGrants.clear();
+		this.sessionToolGrants = new Set();
 		if (this.fullRenderTimer) {
 			window.clearTimeout(this.fullRenderTimer);
 			this.fullRenderTimer = null;
@@ -1490,6 +1566,9 @@ export class SynapseView extends ItemView implements ViewContext {
 		 */
 		resume?: string;
 	}): SessionConfig {
+		// The conversation this config is for. The handler below can run when another is in front.
+		const grants = this.sessionToolGrants;
+
 		// Permission handler — canUseTool for Agent SDK
 		const permissionHandler: import('./agentService').PermissionHandler = async (toolName, input, options) => {
 			// AskUserQuestion is a question UI, not an approval gate (issue #182) — intercept it
@@ -1516,9 +1595,12 @@ export class SynapseView extends ItemView implements ViewContext {
 				toolUseID: options.toolUseID,
 				defaultToNo: options.defaultToNo,
 				suppressAlwaysAllowRule: options.suppressAlwaysAllowRule,
+				signal: options.signal,
+				otherConversation: grants === this.sessionToolGrants ? undefined : {name: this.conversationName(grants)},
 			});
 			modal.open();
 			const {result, persistRules} = await modal.promise;
+			if (options.signal.aborted) return {behavior: 'deny' as const, message: 'Request cancelled'};
 
 			// Accumulate the approval in memory (issue #193 round 2) so it survives the Agent
 			// SDK's per-send() process respawn — destination: 'session' (sessionScopePermissions())
@@ -1530,11 +1612,11 @@ export class SynapseView extends ItemView implements ViewContext {
 			if (result.behavior === 'allow' && !options.suppressAlwaysAllowRule && options.suggestions && options.suggestions.length > 0) {
 				const newRules = extractAllowRuleStrings(options.suggestions);
 				if (newRules.length > 0) {
-					for (const rule of newRules) this.sessionToolGrants.add(rule);
+					for (const rule of newRules) grants.add(rule);
 					// Push the update to the live Session immediately so the *next* send() on
 					// this same (un-rebuilt) session already carries it — buildSessionConfig()
 					// only seeds a session at creation/rebuild time.
-					this.currentSession?.applyToolGrants(this.sessionToolGrants);
+					this.grantSessions.get(grants)?.applyToolGrants(grants);
 				}
 			}
 
@@ -1635,6 +1717,11 @@ export class SynapseView extends ItemView implements ViewContext {
 		};
 
 		return config;
+	}
+
+	private conversationName(grants: Set<string>): string | undefined {
+		const id = this.grantSessions.get(grants)?.resumeSessionId;
+		return (id && stripSessionTypePrefix(this.sessionNames[id] ?? '')) || undefined;
 	}
 
 	// ── Utilities ────────────────────────────────────────────────
