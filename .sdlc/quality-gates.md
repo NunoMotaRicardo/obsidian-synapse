@@ -10,7 +10,7 @@
 
 ## Merge requirements
 
-- The owner reviews and merges every PR (`.github/CODEOWNERS` covers all files). Auto-merge is off.
+- The owner approves every PR (`.github/CODEOWNERS` covers all files). Auto-merge is queued with squash. CI is not a required check, so confirm it passed before approving.
 - The `main` ruleset needs one approval and resolved threads. It does not require CI, so check that
   CI is green before merging.
 - Behavior changes update the matching `specs/<module>.md` in the same PR. User-visible changes

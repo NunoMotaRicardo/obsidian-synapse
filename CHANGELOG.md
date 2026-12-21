@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Telegram bot: `/stop` ends the current run and drops queued messages, and `/status` shows the run, queue, model and agent.
+- Telegram bot: optional **Spend cap per message** setting (default 0, no limit).
+
+### Changed
+- Updated Claude Agent SDK to 0.3.354 and refreshed development dependencies.
+- Telegram bot: at most two runs at once across all chats.
+- `bulk_summarize` runs at most 3 items at once, each with a 5-minute limit.
+- Tool approval prompts may appear more often for edits, because **Allow** now grants only what the prompt lists.
+- The `.synapse-debug-checkbox` element was replaced by a button; custom CSS that targets it needs updating.
+
+### Fixed
+- Saved permission rules in the plugin's `settings.json` now apply to chat turns.
+- Editor and image actions no longer write into a different note, or over newer edits; the result is copied to the clipboard instead.
+- Changing model, agent or settings on a reopened conversation no longer loses its history before the first message.
+- Switching conversations or pressing **Stop** while a message is starting no longer sends it to the wrong place or leaves a run going.
+- Returning to a still-running conversation keeps its reasoning and task plan.
+- An agent asking for an unknown model no longer runs silently on the CLI default.
+- Delegation tools keep working when two queries overlap.
+- Telegram bot: disconnecting, `/new` and unloading the plugin cancel queued messages; edited messages no longer run again; replies are retried when rate-limited; failed attachments are reported.
+- The chat panel works in its own window: Enter to send, the `/` popup, resizing and the **Sources** popover.
+- Right-click → **Delete** on a session asks for confirmation, and cancelling a search clears its status.
+- Tabs, search results, the folder picker and chips can be used from the keyboard.
+
+### Security
+- Calls to a local model endpoint no longer inherit cloud credentials or custom headers.
+- A tool approval applies only to the conversation that asked, never forwards changes the prompt did not show, and saves nothing once cancelled.
+- The Telegram bot token is redacted from network errors.
+
 ## [0.10.2] - 2026-12-08
 
 ### Changed
