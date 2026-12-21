@@ -249,7 +249,7 @@ export class InputAreaController {
 		input.type = 'file';
 		input.multiple = true;
 		input.classList.add('synapse-file-input-hidden');
-		(this.attachBtn?.doc ?? document).body.appendChild(input);
+		this.attachBtn?.doc.body.appendChild(input);
 
 		input.addEventListener('change', () => {
 			if (!input.files) { input.remove(); return; }

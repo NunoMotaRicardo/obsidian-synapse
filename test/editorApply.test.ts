@@ -112,7 +112,7 @@ function setup(editor: FakeEditor, image = new TFile('img/photo.png')) {
 	};
 	return {
 		plugin, inlineChat, open,
-		async answer(content: string) {
+		answer: async (content: string) => {
 			await vi.waitFor(() => expect(inlineChat).toHaveBeenCalled());
 			reply(content);
 			await new Promise(resolve => setTimeout(resolve, 0));

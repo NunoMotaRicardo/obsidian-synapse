@@ -22,15 +22,15 @@ function composer(win: FakeWindow) {
 		agents: [],
 		models: [],
 		enabledSkills: new Set<string>(),
-		activeSelection: null as unknown,
-		cursorPosition: null as unknown,
+		activeSelection: null,
+		cursorPosition: null,
 		configToolbar: {updateCwdButton: () => {}, openCwdPicker: () => {}},
 		register: (cleanup: () => void) => cleanups.push(cleanup),
 		handleSend: vi.fn(),
 	} as Record<string, unknown> & {handleSend: ReturnType<typeof vi.fn>; inputEl?: unknown};
 	const controller = new InputAreaController({app: view.app, view} as never);
 	controller.build(containerEl as never);
-	const input = view.inputEl as unknown as FakeElement;
+	const input = view.inputEl as FakeElement;
 	const poll = () => (controller as unknown as {pollSelection(): void}).pollSelection();
 	return {controller, view, input, containerEl, workspace, poll, cleanups};
 }

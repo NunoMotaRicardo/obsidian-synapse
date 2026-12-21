@@ -193,7 +193,7 @@ describe('keyboard-reachable controls', () => {
 		const pick = contentEl.findAll('synapse-scope-pick')[1]!;
 		expectButton(pick);
 		pick.click();
-		expect(onSelect.mock.calls[0]![0].path).toBe('top');
+		expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({path: 'top'}));
 	});
 });
 
