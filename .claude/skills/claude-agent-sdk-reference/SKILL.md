@@ -5,8 +5,7 @@ description: Reference for the Claude Agent SDK (@anthropic-ai/claude-agent-sdk)
 
 # claude-agent-sdk-reference
 
-The plugin runs on the **Claude Agent SDK**. The migration onto it is complete;
-background and rationale: `.docs/decisions/2026-06-28-claude-agent-sdk-migration.md`.
+The plugin runs on the **Claude Agent SDK**. The migration onto it is complete.
 
 ## What it is
 - TypeScript package: `@anthropic-ai/claude-agent-sdk`. It drives a CLI runtime (the `claude`

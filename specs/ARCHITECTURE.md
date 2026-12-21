@@ -72,8 +72,8 @@ dropdowns (display-only). See [config-writer.md](config-writer.md) for details.
 
 - Specs in `specs/` describe implemented behavior per module. Update the spec in the same change
   that alters behavior.
-- Work items are tracked as GitHub issues on `NunoMotaRicardo/obsidian-synapse` (`gh issue
-  list/view/create/edit`); `in-progress` marks active work.
+- Work items are GitHub issues on `NunoMotaRicardo/obsidian-synapse`. The delivery workflow is
+  configured in [`.sdlc/`](../.sdlc/).
 - Build: `npm run build` (tsc typecheck + esbuild bundle). The tag-triggered release workflow
   separates a validation/build job with read-only repository access (checkout credentials disabled) from a `contents: write`
   publish job. Validation verifies the exact non-`v` tag against `package.json`, `manifest.json`,
@@ -89,7 +89,7 @@ dropdowns (display-only). See [config-writer.md](config-writer.md) for details.
   workflow resolves and peels the remote tag, compares it with the event and checked-out commits,
   and requires it to be an ancestor of the fetched origin default branch before building, drafting,
   or publishing. Maintainers must protect that branch and must never move or reuse release tags.
-  Reports are workflow artifacts, never fourth installer assets. Deploy/verify: see `.claude/skills/synapse-deploy-test/`.
+  Reports are workflow artifacts, never fourth installer assets. Deploy/verify: see `.claude/skills/deploy-test/`.
 
 ## Testing
 

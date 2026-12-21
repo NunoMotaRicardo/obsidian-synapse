@@ -1,0 +1,100 @@
+# .sdlc/sdlc-config.yml — read by the adlc-v2 plugin.
+# Contract: docs/sdlc-contract.md in NunoMotaRicardo/nmr-adlc-v2.
+
+role: target                        # code repo; plans, decisions and Requests live in project_repo
+default_branch: main
+
+project_repo:                       # private
+  slug: "NunoMotaRicardo/synapse-project"
+  path: "../synapse-project"
+
+github:
+  owner: "NunoMotaRicardo"
+  repository: "obsidian-synapse"
+  slug: "NunoMotaRicardo/obsidian-synapse"
+  # Board shared by synapse-project and obsidian-synapse (private).
+  project:
+    number: 7                       # https://github.com/users/NunoMotaRicardo/projects/7
+    id: "PVT_kwHOAsZZcc4BiWKK"
+    status_field_id: "PVTSSF_lAHOAsZZcc4BiWKKzhhOjRA"
+    statuses:
+      backlog: "f75ad846"
+      ready: "e18bf179"
+      in_progress: "47fc9ee4"
+      in_review: "aba860b9"         # Coding sub-issue: PR in review | PM Request: Review (blocking)
+      waiting: "c75266c8"           # PM Request only: merged, only time-bounded checks left
+      sign_off: "fdffcc7a"          # PM Request only: verified, awaiting the owner's close
+      done: "98236657"
+
+folders:
+  plans: null
+  decisions: null
+  specs: "specs"
+  user_docs: "wiki"                 # end-user guides, mirrored to the GitHub Wiki
+
+wiki_sync:
+  enabled: true
+  workflow_path: ".github/workflows/wiki-sync.yml"
+  auto_sidebar: false               # wiki/_Sidebar.md is maintained by hand
+
+# Same commands as .github/workflows/lint.yml.
+quality_gates:
+  test: "npm run test"
+  lint: "npm run lint"
+  type_check: "npm run build"       # tsc -noEmit, then the esbuild bundle
+
+ci:
+  provider: github
+
+# Per-role GitHub Apps. `token_cmd` prints a short-lived token; no secrets in this file.
+identities:
+  analyst:
+    git_name: "nmr-analyst-bot[bot]"
+    git_email: "365152036+nmr-analyst-bot[bot]@users.noreply.github.com"
+    token_cmd: "adlc-bot-token analyst"
+  pm:
+    git_name: "nmr-pm-bot[bot]"
+    git_email: "365153054+nmr-pm-bot[bot]@users.noreply.github.com"
+    token_cmd: "adlc-bot-token pm"
+  coder:
+    git_name: "nmr-coder-bot[bot]"
+    git_email: "365153775+nmr-coder-bot[bot]@users.noreply.github.com"
+    token_cmd: "adlc-bot-token coder"
+  tester:
+    git_name: "nmr-tester-bot[bot]"
+    git_email: "365154698+nmr-tester-bot[bot]@users.noreply.github.com"
+    token_cmd: "adlc-bot-token tester"
+  reviewer:
+    git_name: "nmr-reviewer-bot[bot]"
+    git_email: "365155047+nmr-reviewer-bot[bot]@users.noreply.github.com"
+    token_cmd: "adlc-bot-token reviewer"
+
+implement:
+  worktree_path: ".worktrees/issue-{issue}"
+  branch: "issue-{issue}-{slug}"
+  max_changed_loc: 500
+  changed_loc_exclude: ["package-lock.json"]
+  require_plan_approval: never      # medium | high | never
+  on_red_base: stop                 # stop | flag
+
+prototype:
+  worktree_path: ".worktrees/prototype-{slug}"
+  branch: "prototype-{slug}"
+
+review:
+  documentation_standard: lean
+  bots: []
+  auto_merge:
+    enabled: false                  # the owner approves and merges every PR
+    merge_method: squash
+    escalate_labels:
+      - security
+      - breaking-change
+      - needs-human-review
+
+self_improvement:
+  mode: ask                         # show each plugin-issue draft before it is filed publicly
+  plugin_repo: "NunoMotaRicardo/nmr-adlc-v2"
+  local_label: "self-improvement"
+  plugin_label: "plugin-feedback"
+  max_issues_per_session: 3

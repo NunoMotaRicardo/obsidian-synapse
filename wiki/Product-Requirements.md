@@ -306,11 +306,11 @@ These existed in earlier versions or were proposed, and are not part of the curr
 
 | Feature | Status |
 |---|---|
-| OpenAI-compatible provider matrix and the local ReAct loop | Removed in favor of Anthropic Messages API endpoints only ([decision](../.docs/decisions/2026-09-09-anthropic-only-provider-and-batch-loop-removal.md)) |
+| OpenAI-compatible provider matrix and the local ReAct loop | Removed in favor of Anthropic Messages API endpoints only |
 | Batch loops over many notes | Removed with the above |
 | Editor submenu of fixed actions (Rewrite, Proofread, Summarize, and others), the multi-choice Edit dialog, and their per-action commands | Replaced in 0.4.0 by **Edit with Synapse** and **Insert with Synapse** |
 | Triggers (`_synapse/triggers/`) and the run-executor pipeline | Removed. No vault-side automation exists today |
-| GitHub Copilot SDK runtime | Replaced by the Claude Agent SDK ([decision](../.docs/decisions/2026-06-28-claude-agent-sdk-migration.md)) |
+| GitHub Copilot SDK runtime | Replaced by the Claude Agent SDK |
 | Mobile support | Not planned |
 
 ## 10. Success measures
@@ -326,10 +326,8 @@ The plugin collects no telemetry, so success is judged from public and qualitati
 ## 11. Open questions and future directions
 
 - **Automation without a person at the keyboard.** Watch, schedule, and batch triggers were
-  removed. The [2026-09-29 automations audit](../.docs/audits/2026-09-29-automations-audit-redo.md)
-  proposes rebuilding them on SDK hooks.
-- **Subagent management for local models** and **voice with local models**, explored in
-  [`.docs/research/`](../.docs/research/).
+  removed. One option is to rebuild them on SDK hooks.
+- **Subagent management for local models** and **voice with local models**.
 - **Replaying tool-call blocks** in reopened sessions.
 - **Enforcing the dollar budget** during a run, not only after it.
 

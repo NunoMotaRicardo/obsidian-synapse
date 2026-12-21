@@ -70,7 +70,7 @@ function extractAssistantContent(message: unknown): {text: string; thinking: str
 
 /**
  * Session-sidebar controller (composition refactor — formerly prototype injection into
- * `SynapseView`, `.docs/research/2026-09-11-view-composition-refactor.md`). Owns the
+ * `SynapseView`). Owns the
  * sidebar DOM it builds (header buttons, search input, session list) and the
  * sidebar-local UI state (`sessionFilter`, `sessionTypeFilter`, `sessionSort`,
  * `sidebarWidth`), plus the background-save/restore lifecycle for chat sessions.

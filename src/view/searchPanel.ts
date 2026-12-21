@@ -113,7 +113,7 @@ function highlightQueryTerms(container: HTMLElement, text: string, query?: strin
 
 /**
  * Search tab controller (composition refactor — formerly prototype injection into
- * `SynapseView`, `.docs/research/2026-09-11-view-composition-refactor.md`). Owns all
+ * `SynapseView`). Owns all
  * search-panel state: the composer/toolbar DOM refs, the selected search
  * agent/model/skills, the search working directory, and the live search sessions.
  * Reaches shared view state (session list, session names, tab switching) through its

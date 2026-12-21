@@ -5,7 +5,7 @@ import type {SynapseView} from '../synapseView';
 /**
  * Narrow bridge a `src/view/*` controller receives instead of the whole `SynapseView`.
  *
- * Composition refactor (per `.docs/research/2026-09-11-view-composition-refactor.md`):
+ * Composition refactor:
  * each view module becomes a single controller class owning its feature state; it
  * reaches the shared view state through this interface, widened only as conversions
  * prove the need. `SynapseView` implements it.

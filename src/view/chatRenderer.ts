@@ -65,7 +65,7 @@ const TASK_STATUS_LABEL: Record<TodoItem['status'], string> = {
 
 /**
  * Chat-message rendering controller (composition refactor — formerly prototype injection
- * into `SynapseView`, `.docs/research/2026-09-11-view-composition-refactor.md`). Owns the
+ * into `SynapseView`). Owns the
  * *behavior* of chat-message rendering — message bubbles, the streaming placeholder, the
  * reasoning block, tool-call/compaction/task-panel blocks, metadata footers, and the send
  * button's icon — while the streaming-lifecycle *state* (`streamingContent`,

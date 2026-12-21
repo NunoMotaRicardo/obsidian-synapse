@@ -1,0 +1,58 @@
+name: Research / Spike
+description: "Maintainers: bounded primary-source investigation to answer one concrete question"
+labels: ["research"]
+body:
+  - type: input
+    id: question
+    attributes:
+      label: Question
+      description: One concrete question stated in a single sentence.
+      placeholder: "Does library X support streaming responses at our pinned version?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Why this answer matters and which plan, decision, or issue it unblocks.
+    validations:
+      required: true
+
+  - type: textarea
+    id: refs
+    attributes:
+      label: Spec & Decision Refs
+      description: Related plan item, decision record, or spec file.
+      placeholder: |
+        - `specs/<module>.md`
+    validations:
+      required: false
+
+  - type: textarea
+    id: primary_sources
+    attributes:
+      label: Primary Sources & Constraints
+      description: Official docs, pinned versions, endpoints, or code paths to inspect (avoid secondary blogs).
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Expected Output
+      description: What constitutes a complete answer (cited evidence, verdict, impact on scope).
+      placeholder: |
+        - [ ] Plain answer backed by primary citations (URL, file:line, version, or command output)
+        - [ ] Impact on unblocked work items / open questions listed
+    validations:
+      required: true
+
+  - type: input
+    id: depends_on
+    attributes:
+      label: Depends On
+      description: Issue refs (`#N`, `owner/repo#N`) that must close first, or `none`.
+      value: "none"
+    validations:
+      required: true
