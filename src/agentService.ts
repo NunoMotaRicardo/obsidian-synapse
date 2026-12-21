@@ -61,7 +61,7 @@ import type {
 // lint-only fix. Follow-up: add zod as an explicit devDependency/dependency (#115).
 // eslint-disable-next-line import/no-extraneous-dependencies -- see comment above
 import {z} from 'zod';
-import {resolveDefaultCliPath, getCliVersion, cleanEnv, isCliVersionAtLeast, withTimeout} from './runtimeManager';
+import {resolveDefaultCliPath, getCliVersion, cleanEnv, isCliVersionAtLeast, withTimeout, removeCloudProviderVars} from './runtimeManager';
 import type {ResolvedCliPath, CliPathSource} from './runtimeManager';
 import {fetchEndpointModels} from './providerModels';
 import {debugTrace} from './debug';
@@ -173,6 +173,15 @@ export interface ModelInfo {
  */
 const MODEL_KEYWORDS = ['haiku', 'sonnet', 'opus', 'flash', 'pro'] as const;
 
+/** Full `claude-*` ids and the CLI's family aliases (optionally suffixed, e.g. `sonnet[1m]`). */
+const CLAUDE_MODEL_NAME = /^(claude-|(haiku|sonnet|opus|fable)(\[|$))/i;
+
+/** Parallel sub-queries `bulk_summarize` may run; each one is a separate CLI process. */
+const BULK_SUMMARIZE_CONCURRENCY = 3;
+
+/** Per-item limit for `bulk_summarize`; generous because small local hardware queues requests. */
+const BULK_SUMMARIZE_ITEM_TIMEOUT_MS = 5 * 60_000;
+
 /**
  * Minimum Claude Code CLI version that accepts `pluginDelivery: 'initialize'` (issue #265). An
  * older CLI exits at startup with an unknown-option error when given the option at all, so
@@ -209,7 +218,7 @@ export function matchModelTiers(target: string, models: ModelInfo[]): ModelInfo 
 		m => m.id.toLowerCase() === needle || m.name.toLowerCase() === needle || m.resolvedModel?.toLowerCase() === needle
 	);
 	if (!match) {
-		match = models.find(m => m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle) || needle.includes(m.id.toLowerCase()));
+		match = models.find(m => m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle) || (m.id !== '' && needle.includes(m.id.toLowerCase())));
 	}
 	if (!match) {
 		for (const key of MODEL_KEYWORDS) {
@@ -449,7 +458,6 @@ export class AgentService {
 	private resolvedCli: ResolvedCliPath | null = null;
 	private customModels: ModelInfo[] = [];
 	private sdkModels: ModelInfo[] = [];
-	private cachedDelegationServer: McpServerConfig | null = null;
 	/**
 	 * Cached parse of the plugin-folder `settings.json` (issue #194), keyed by its absolute path and
 	 * re-read whenever the file's mtime changes — so an edit takes effect on the very next
@@ -507,6 +515,10 @@ export class AgentService {
 			CLAUDE_AGENT_SDK_CLIENT_APP: 'obsidian-synapse/1.0.0',
 		};
 		if (modelId && this.isLocalModel(modelId) && this.localAgentEndpoint?.baseUrl?.trim()) {
+			removeCloudProviderVars(env);
+			// Settings files can carry the same variables in an `env` block; this makes the CLI
+			// ignore them there too.
+			env['CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST'] = '1';
 			env['ANTHROPIC_BASE_URL'] = this.localAgentEndpoint.baseUrl.trim();
 			env['ANTHROPIC_API_KEY'] = this.localAgentEndpoint.apiKey?.trim() || 'ollama';
 			// The CLI issues background requests (titles, summaries) with a Haiku-class model
@@ -757,16 +769,20 @@ export class AgentService {
 	resolveValidModel(modelId?: string): string | undefined {
 		if (!modelId) return undefined;
 		if (this.isLocalModel(modelId)) return modelId;
-		const allModels = this.getModels();
-		if (allModels.length === 0) return modelId;
-
-		const target = modelId.toLowerCase();
-		return matchModelTiers(target, allModels)?.id;
+		// With an endpoint configured its catalogue rows are local, and a Claude id must not
+		// drift onto one through the fuzzy tiers.
+		const candidates = this.isLocalAgentEndpointConfigured()
+			? this.getModels().filter(m => !this.isLocalModel(m.id))
+			: this.getModels();
+		const match = matchModelTiers(modelId, candidates);
+		if (match) return match.id;
+		// Before the model list is fetched there is nothing to validate a Claude name against,
+		// so dropping it would silently replace the user's choice with the CLI default.
+		return this.sdkModels.length === 0 && CLAUDE_MODEL_NAME.test(modelId) ? modelId : undefined;
 	}
 
-	/** Invalidate the cached delegation server (call when the local agent endpoint config changes). */
+	/** Invalidate the delegation tools' cached default model (call when the local agent endpoint config changes). */
 	clearDelegationCache(): void {
-		this.cachedDelegationServer = null;
 		this.cachedEndpointDefaultModel = null;
 	}
 
@@ -799,15 +815,12 @@ export class AgentService {
 		return res.models[0]!.id;
 	}
 
-	/** Get or create the in-process dynamic delegation MCP server config. */
+	/**
+	 * Create the in-process dynamic delegation MCP server config. A new instance on every call:
+	 * the SDK connects the instance to the query's transport, and one instance accepts only one.
+	 */
 	getDelegationMcpServer(): McpServerConfig | undefined {
-		if (!this.isLocalAgentEndpointConfigured()) {
-			this.cachedDelegationServer = null;
-			return undefined;
-		}
-		if (this.cachedDelegationServer) {
-			return this.cachedDelegationServer;
-		}
+		if (!this.isLocalAgentEndpointConfigured()) return undefined;
 
 		const cheapGenerateTool = tool(
 			'cheap_generate',
@@ -834,27 +847,34 @@ export class AgentService {
 				items: z.array(z.string()).describe('List of texts or items to summarize'),
 				instruction: z.string().optional().describe('Specific summarization focus or format'),
 			}).shape,
-			async (args) => {
+			async (args, extra) => {
+				// The MCP layer aborts this when the CLI cancels the tool call or the query closes.
+				const signal = (extra as {signal?: AbortSignal} | undefined)?.signal;
 				const sysPrompt = args.instruction ? `Summarize concisely according to instruction: ${args.instruction}` : 'Summarize the following text concisely.';
 				const model = await this.resolveEndpointDefaultModel();
-				const settled = await Promise.allSettled(
-					args.items.map(async (item, i) => {
-						const text = await this.chat({prompt: item, systemMessage: sysPrompt, ...(model ? {model} : {})});
-						return `Item ${i + 1}:\n${text || ''}`;
-					})
-				);
-				const results = settled.map((r) => r.status === 'fulfilled' ? r.value : `Item failed: ${String(r.reason)}`);
+				const results: string[] = [];
+				let next = 0;
+				const worker = async (): Promise<void> => {
+					while (next < args.items.length) {
+						const i = next++;
+						try {
+							if (signal?.aborted) throw new Error('cancelled');
+							const text = await this.chat({prompt: args.items[i]!, systemMessage: sysPrompt, signal, timeoutMs: BULK_SUMMARIZE_ITEM_TIMEOUT_MS, ...(model ? {model} : {})});
+							results[i] = `Item ${i + 1}:\n${text || ''}`;
+						} catch (e) {
+							results[i] = `Item failed: ${String(e)}`;
+						}
+					}
+				};
+				await Promise.all(Array.from({length: Math.min(BULK_SUMMARIZE_CONCURRENCY, args.items.length)}, worker));
 				return {content: [{type: 'text', text: results.join('\n\n---\n\n')}]};
 			}
 		);
 
-		const server = createSdkMcpServer({
+		return createSdkMcpServer({
 			name: 'delegation',
 			tools: [cheapGenerateTool, bulkSummarizeTool],
 		});
-
-		this.cachedDelegationServer = server;
-		return server;
 	}
 
 	// ── Sessions ────────────────────────────────────────────────────

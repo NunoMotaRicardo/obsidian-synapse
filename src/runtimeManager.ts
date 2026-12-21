@@ -371,3 +371,25 @@ export function cleanEnv(): Record<string, string> {
 	}
 	return env;
 }
+
+/**
+ * Variables that would hand a cloud credential to whatever endpoint the CLI talks to, or route
+ * the call somewhere other than `ANTHROPIC_BASE_URL`.
+ */
+const CLOUD_PROVIDER_VARS = [
+	'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'ANTHROPIC_UNIX_SOCKET',
+	'ANTHROPIC_PROFILE', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
+	'ANTHROPIC_FEDERATION_RULE_ID',
+	'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
+	'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
+	'CLAUDE_CODE_API_BASE_URL', 'CLAUDE_CODE_HOST_AUTH_ENV_VAR', 'CLAUDE_CODE_HOST_CREDS_FILE',
+	'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+	'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+	'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_GATEWAY',
+];
+
+/** Strip inherited cloud credentials and provider switches from an env bound for a third-party endpoint. */
+export function removeCloudProviderVars(env: Record<string, string | undefined>): void {
+	// Deleted rather than set to undefined: the SDK replaces the process env with this object.
+	for (const key of CLOUD_PROVIDER_VARS) delete env[key];
+}

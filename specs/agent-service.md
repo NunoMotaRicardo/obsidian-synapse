@@ -175,7 +175,8 @@ Dual auth via `buildEnv()`:
 
 - **Subscription (OAuth):** The plugin does not inject a settings API key. `cleanEnv()` still
   inherits allowlisted environment variables, including `ANTHROPIC_` and `CLAUDE_` prefixes, so
-  existing process credentials or endpoint variables are not explicitly cleared. The CLI
+  existing process credentials or endpoint variables are not explicitly cleared (local-model
+  calls are the exception — see the `buildEnv(modelId?)` bullet below). The CLI
   manages its own OAuth login.
 - **API key:** `ANTHROPIC_API_KEY` is injected into the subprocess env from `auth.apiKey`.
 
@@ -362,11 +363,18 @@ This resolution does not happen inside `AgentService`. `resolveModelForAgent(age
 fallback)` (`view/sessionConfig.ts`) matches the agent's `model` string against the available
 `ModelInfo[]` and falls back to the caller-supplied default when nothing matches. The tier
 search itself — exact id/name/`resolvedModel` match, then substring, then a `haiku`/`sonnet`/
-`opus`/`flash`/`pro` keyword fallback — is **one shared function owned by this module**:
+`opus`/`flash`/`pro` keyword fallback — is **one shared function owned by this module**
+(the Default row's empty id is ignored by the substring step, so it cannot absorb every name):
 `matchModelTiers(target, models)` (`agentService.ts`, audit rec 4), which
 `AgentService#resolveValidModel` delegates to as well (see "Model list mapping" above);
 `resolveModelForAgent` is a thin wrapper keeping only its own `!agent?.model` → `fallback`
 precondition and `?? fallback` semantics.
+
+`resolveValidModel()` adds two rules of its own. With a local agent endpoint configured, the
+endpoint's rows are not candidates, so a Claude id never drifts onto a local model. An unmatched
+name resolves to `undefined` (the CLI picks its default), except that before the model list is
+fetched a `claude-*` id or family alias is passed through unchanged.
+
 Callers resolve the model this way *before* building `Options` — `configToolbar.ts`,
 `synapseView.ts`, `searchPanel.ts`, and `telegramBot.ts` all call it directly — so by the time
 `AgentService.routeQueryOptions(options, app?)` (private; see "Vault settings layer" above) runs,
@@ -380,13 +388,18 @@ an in-process MCP server (`delegation`), implemented with `createSdkMcpServer()`
 - **Gating:** Gated on `isLocalAgentEndpointConfigured()`. If no local agent endpoint
   is configured, the delegation server is omitted from query options.
 - **Tools exposed:** `cheap_generate` (single prompts/sub-tasks) and `bulk_summarize`
-  (multi-item summaries processed in parallel via `Promise.allSettled`).
+  (multi-item summaries). `bulk_summarize` runs at most three sub-queries at once (each is a
+  separate CLI process), returns results in item order, limits each item to five minutes, and
+  forwards the tool call's abort signal: once cancelled, running items are aborted and no more
+  are started. A failed or cancelled item is reported as `Item failed: …` without affecting the
+  others.
 - **Routing:** the tool handler resolves the endpoint's default model
   (`resolveEndpointDefaultModel()`, the first entry of `fetchEndpointModels()`'s catalogue) and
   delegates via `chat()` — the same real-Agent-SDK path a direct local-model chat query takes.
-- **Caching:** the resolved default model ID is cached per base URL. The delegation server
-  instance is cached but invalidated when `isLocalAgentEndpointConfigured()` returns false.
-  Call `clearDelegationCache()` when the endpoint config changes.
+- **Caching:** the resolved default model ID is cached per base URL; call
+  `clearDelegationCache()` when the endpoint config changes. The server itself is **not**
+  cached: the SDK connects the instance to each query's transport and an instance accepts only
+  one, so sharing it would leave an overlapping query without the tools.
 
 `routeQueryOptions()` automatically merges the delegation MCP server into `mcpServers` whenever
 the local agent endpoint is configured.
@@ -919,7 +932,16 @@ branch in `chat()`/`inlineChat()`/`Session.send()`.
   per Ollama's own docs) for that call only. It also pins `ANTHROPIC_SMALL_FAST_MODEL` and
   `ANTHROPIC_DEFAULT_HAIKU_MODEL` to the selected local model (unless already set) so the CLI's
   background Haiku-named requests don't hit a gateway such as LiteLLM that rejects unknown
-  model names. A gateway auth failure ("Authentication Error") is rewritten by
+  model names.
+
+  Because the endpoint is a third party, the local-model branch also deletes inherited cloud
+  credentials and provider switches (`removeCloudProviderVars()` in `runtimeManager.ts`:
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, `CLAUDE_CODE_OAUTH_TOKEN`, the
+  `CLAUDE_CODE_USE_*` provider switches and related variables), and sets
+  `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` so the CLI ignores provider, endpoint and credential
+  variables coming from settings files. Claude-model calls keep the inherited environment.
+
+  A gateway auth failure ("Authentication Error") is rewritten by
   `friendlyEndpointAuthError()` (`toolErrors.ts`) to point at the endpoint API key setting.
   Local-endpoint behaviour is additive to, not a replacement of, the to, not a replacement of, the
   subscription/API-key auth branches, which run unchanged for every Claude-model call and for
