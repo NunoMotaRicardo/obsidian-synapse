@@ -84,6 +84,7 @@ interface InlineChatCall {
 	profile?: string;
 	resume?: string;
 	abortController?: AbortController;
+	onEvent?: (msg: unknown) => void;
 }
 
 interface PendingGate {
@@ -210,6 +211,8 @@ interface Harness {
 	written: Array<{path: string; data: ArrayBuffer}>;
 	mkdirCalls: string[];
 	gate: (match: string) => void;
+	/** Messages the mock run streams to onEvent before it can park on a gate. */
+	onEvents: (events: unknown[]) => void;
 	releaseGate: (match: string) => void;
 	onReply: (make: (prompt: string) => {content: string | undefined; sessionId: string}) => void;
 	send: (msg: TelegramMessage) => void;
@@ -224,6 +227,7 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 	const statuses: BotConnectionStatus[] = [];
 	const inlineChatCalls: InlineChatCall[] = [];
 	const gates: PendingGate[] = [];
+	let events: unknown[] = [];
 	let makeReply: (prompt: string) => {content: string | undefined; sessionId: string} =
 		(prompt) => ({content: `reply: ${prompt}`, sessionId: 's1'});
 
@@ -266,6 +270,7 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 					resume: options.resume,
 					abortController: options.abortController,
 				});
+				for (const event of events) options.onEvent?.(event);
 				// Gates park this reply until the test releases the match — how the
 				// tests observe in-flight processing deterministically. Only the
 				// first matching call takes the gate, so use distinct match strings.
@@ -337,6 +342,9 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean}): 
 		mkdirCalls,
 		gate,
 		releaseGate,
+		onEvents: list => {
+			events = list;
+		},
 		onReply: make => {
 			makeReply = make;
 		},
@@ -1114,5 +1122,138 @@ describe('TelegramBotService attachment failures', () => {
 		expect(h.sentMessages[0]?.text).toContain('lost.pdf');
 		expect(h.inlineChatCalls[0]?.prompt).toContain('could not be downloaded');
 		errorSpy.mockRestore();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// /stop and /status
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService /stop', () => {
+	it('aborts the run, drops queued messages and keeps the session', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: 'earlier'}));
+		await flush();
+		h.gate('long job');
+		h.send(userMessage({text: 'long job'}));
+		h.send(userMessage({text: 'queued one'}));
+		await flush();
+		h.send(userMessage({text: '/stop'}));
+		await flush();
+		expect(h.inlineChatCalls[1]?.abortController?.signal.aborted).toBe(true);
+
+		h.releaseGate('long job');
+		h.send(userMessage({text: 'afterwards'}));
+		await flush();
+		expect(h.inlineChatCalls.map(c => c.prompt.split('\n')[0])).toEqual(['earlier', 'long job', 'afterwards']);
+		expect(h.inlineChatCalls[2]?.resume).toBe('s1');
+		expect(h.sentMessages.map(m => m.text?.split('\n')[0])).toEqual(['reply: earlier', 'Stopped.', 'reply: afterwards']);
+	});
+
+	it('says so when there is nothing to stop', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/stop'}));
+		await flush();
+		expect(h.sentMessages[0]?.text).toBe('Nothing to stop.');
+		expect(h.inlineChatCalls).toHaveLength(0);
+	});
+
+	it('keeps the session of a first run stopped before it returned', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.onEvents([{type: 'system', subtype: 'init', session_id: 'early'}]);
+		h.gate('long job');
+		h.send(userMessage({text: 'long job'}));
+		await flush();
+		h.send(userMessage({text: '/stop'}));
+		h.releaseGate('long job');
+		h.send(userMessage({text: 'afterwards'}));
+		await flush();
+		expect(h.inlineChatCalls[1]?.resume).toBe('early');
+	});
+});
+
+describe('TelegramBotService /status and /help', () => {
+	it('reports the run state, queue length, model and agent', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/status'}));
+		await flush();
+		expect(h.sentMessages[0]?.text).toBe('Run: idle\nQueued messages: 0\nModel: default\nAgent: Auto');
+
+		h.gate('long job');
+		h.send(userMessage({text: 'long job'}));
+		h.send(userMessage({text: 'next'}));
+		h.send(userMessage({text: 'next again'}));
+		await flush();
+		h.send(userMessage({text: '/status'}));
+		await flush();
+		expect(h.sentMessages[1]?.text).toContain('Run: active\nQueued messages: 2');
+	});
+
+	it('lists the new commands in /help', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/help'}));
+		await flush();
+		expect(h.sentMessages[0]?.text).toContain('/stop');
+		expect(h.sentMessages[0]?.text).toContain('/status');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Global cap on concurrent runs
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService concurrency cap', () => {
+	async function startThree(h: Harness): Promise<void> {
+		for (const [chatId, text] of [[1, 'job a'], [2, 'job b'], [3, 'job c'], [4, 'job d']] as const) {
+			h.gate(text);
+			h.send(userMessage({chatId, text}));
+		}
+		await flush();
+	}
+
+	const started = (h: Harness) => h.inlineChatCalls.map(c => c.prompt.split('\n')[0]);
+
+	it('runs at most two chats at once, in arrival order', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		await startThree(h);
+		expect(started(h)).toEqual(['job a', 'job b']);
+		h.releaseGate('job b');
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'job c']);
+		h.releaseGate('job a');
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'job c', 'job d']);
+	});
+
+	it('releases a waiting run that is stopped without using a slot', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		await startThree(h);
+		h.send(userMessage({chatId: 3, text: '/status'}));
+		h.send(userMessage({chatId: 3, text: '/stop'}));
+		await flush();
+		expect(h.sentMessages.map(m => m.text)).toEqual([expect.stringContaining('Run: idle\nQueued messages: 1'), 'Stopped.']);
+		h.releaseGate('job a');
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'job d']);
+	});
+
+	it('frees the slots of runs from a previous connection', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		await startThree(h);
+		h.bot.disconnect();
+		await connectBot(h);
+		for (const job of ['job a', 'job b']) h.releaseGate(job);
+		await flush();
+		h.send(userMessage({chatId: 5, text: 'after reconnect'}));
+		await flush();
+		expect(started(h)).toEqual(['job a', 'job b', 'after reconnect']);
 	});
 });

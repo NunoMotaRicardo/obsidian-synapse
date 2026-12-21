@@ -17,6 +17,7 @@ import {resolveModelForAgent} from '../view/sessionConfig';
 import type {TelegramMessage} from './telegramApi';
 import {TelegramApi, TelegramApiError, type TelegramApiLike} from './telegramApi';
 import type {BotConnectionStatus} from './types';
+import {RunSlots} from './runSlots';
 import {abortWithSetTimeoutShim} from '../sdkShims';
 
 /** Key for a topic-based session: "chatId" or "chatId:threadId". */
@@ -37,6 +38,9 @@ const MAX_RETRY_AFTER_SECONDS = 60;
 /** Telegram's error when the message being replied to has been deleted. */
 const REPLY_TARGET_GONE = /repl(y|ied).*not found/i;
 
+/** Runs in progress across all chats; each one is a CLI subprocess on the user's machine. */
+const MAX_CONCURRENT_RUNS = 2;
+
 interface ActiveBotSession {
 	sessionId: string;
 	lastActivity: number;
@@ -48,6 +52,10 @@ interface ActiveBotSession {
 	 * this signal and drops its work once it fires.
 	 */
 	cancel: AbortController;
+	/** True while this chat's run is in progress. */
+	running: boolean;
+	/** Messages accepted but not yet running. */
+	queued: number;
 }
 
 /** Wait that ends early (clearing its timer) when `signal` aborts. */
@@ -86,6 +94,9 @@ export class TelegramBotService {
 
 	/** Active Synapse sessions keyed by chat:thread. */
 	private sessions = new Map<string, ActiveBotSession>();
+
+	/** Outlives connections: a run being torn down still occupies its slot. */
+	private readonly runSlots = new RunSlots(MAX_CONCURRENT_RUNS);
 
 	/** Cached agent/skill configs (reloaded on connect). */
 	private agents: AgentConfig[] = [];
@@ -183,6 +194,8 @@ export class TelegramBotService {
 	/** Drop a session's queued work and abort its running query. */
 	private cancelSession(entry: ActiveBotSession): void {
 		entry.cancel.abort();
+		entry.running = false;
+		entry.queued = 0;
 		if (entry.abortController) {
 			try { abortWithSetTimeoutShim(entry.abortController); } catch { /* ignore */ }
 			entry.abortController = null;
@@ -248,8 +261,10 @@ export class TelegramBotService {
 				`• Send me any text message to chat\n` +
 				`• Attach photos, documents, or audio\n` +
 				`• Use forum topics for parallel conversations\n` +
-				`• /start — Start a new conversation\n` +
+				`• /start — Show the greeting\n` +
 				`• /new — Start a fresh session\n` +
+				`• /stop — Stop the current run and drop queued messages\n` +
+				`• /status — Show whether a run is active, the queue, the model and the agent\n` +
 				`• /help — Show this help`
 			);
 			return;
@@ -267,6 +282,29 @@ export class TelegramBotService {
 			return;
 		}
 
+		// Handle /stop — like /new, but the conversation is kept
+		if (text === '/stop') {
+			const existing = this.sessions.get(sessionKey(chatId, threadId));
+			const busy = !!existing && (existing.running || existing.queued > 0);
+			if (existing && busy) {
+				this.cancelSession(existing);
+				existing.cancel = new AbortController();
+			}
+			await this.sendReply(chatId, threadId, busy ? 'Stopped.' : 'Nothing to stop.');
+			return;
+		}
+
+		if (text === '/status') {
+			const existing = this.sessions.get(sessionKey(chatId, threadId));
+			await this.sendReply(chatId, threadId, [
+				`Run: ${existing?.running ? 'active' : 'idle'}`,
+				`Queued messages: ${existing?.queued ?? 0}`,
+				`Model: ${this.buildBotSessionConfig().model ?? 'default'}`,
+				`Agent: ${this.getDefaultAgentName() ?? 'Auto'}`,
+			].join('\n'));
+			return;
+		}
+
 		// Get or create session tracking entry (needed for queuing)
 		const key = sessionKey(chatId, threadId);
 		let entry = this.sessions.get(key);
@@ -276,6 +314,8 @@ export class TelegramBotService {
 				lastActivity: Date.now(),
 				queue: Promise.resolve(),
 				cancel: new AbortController(),
+				running: false,
+				queued: 0,
 			};
 			this.sessions.set(key, entry);
 		}
@@ -283,6 +323,7 @@ export class TelegramBotService {
 		// Queue this message so we serialize per chat/topic.
 		const currentEntry = entry;
 		const cancelled = entry.cancel.signal;
+		entry.queued++;
 		entry.queue = entry.queue
 			.then(() => this.processMessage(currentEntry, cancelled, msg))
 			.catch((e) => console.error('Synapse Telegram: failed to handle message', e));
@@ -290,7 +331,15 @@ export class TelegramBotService {
 
 	/** Process a single message within a serialized queue. */
 	private async processMessage(entry: ActiveBotSession, cancelled: AbortSignal, msg: TelegramMessage): Promise<void> {
-		if (cancelled.aborted) return;
+		const release = await this.runSlots.acquire(cancelled);
+		if (!release) return;
+		// /stop or /new can land between the grant and this continuation.
+		if (cancelled.aborted) {
+			release();
+			return;
+		}
+		entry.queued--;
+		entry.running = true;
 
 		const text = msg.text ?? msg.caption ?? '';
 		const chatId = msg.chat.id;
@@ -327,7 +376,7 @@ export class TelegramBotService {
 			// stay out of `systemPrompt.append` (built in `buildBotSessionConfig()`) and are
 			// delivered here instead, matching the chat view's split.
 			const normalizedBasePath = this.getVaultBasePath().replace(/\\/g, '/');
-			const defaultAgentName = this.plugin.settings.featureAgents?.telegram || this.plugin.settings.telegramDefaultAgent || undefined;
+			const defaultAgentName = this.getDefaultAgentName();
 			promptText += `\n\nWorking directory: ${normalizedBasePath}` + buildCurrentAgentLine(defaultAgentName || 'Auto');
 
 			const sendOpts = {
@@ -351,7 +400,14 @@ export class TelegramBotService {
 				...config,
 				timeoutMs,
 				abortController: entry.abortController,
+				// A run stopped with /stop never returns its session id, so take it early.
+				onEvent: (event) => {
+					if (!cancelled.aborted && event.type === 'system' && event.subtype === 'init') {
+						entry.sessionId = event.session_id;
+					}
+				},
 			});
+			release();
 			if (cancelled.aborted) return;
 			if (sessionId) {
 				entry.sessionId = sessionId;
@@ -371,6 +427,8 @@ export class TelegramBotService {
 			const errorText = e instanceof Error ? e.message : String(e);
 			await this.sendReply(chatId, threadId, `Error: ${errorText}`, undefined, cancelled);
 		} finally {
+			release();
+			entry.running = false;
 			entry.abortController = null;
 			stopTyping();
 		}
@@ -378,9 +436,13 @@ export class TelegramBotService {
 
 	// ── Session creation ─────────────────────────────────────────
 
+	private getDefaultAgentName(): string | undefined {
+		return this.plugin.settings.featureAgents?.telegram || this.plugin.settings.telegramDefaultAgent || undefined;
+	}
+
 	private buildBotSessionConfig(): SessionConfig {
 		const basePath = this.getVaultBasePath();
-		const defaultAgentName = this.plugin.settings.featureAgents?.telegram || this.plugin.settings.telegramDefaultAgent || undefined;
+		const defaultAgentName = this.getDefaultAgentName();
 
 		// Resolve agent
 		const agent = defaultAgentName
