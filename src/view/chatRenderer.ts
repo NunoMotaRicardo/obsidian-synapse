@@ -373,7 +373,7 @@ export class ChatRendererController {
 
 		const summary = createEl('summary');
 		summary.className = 'synapse-reasoning-summary synapse-label-base';
-		summary.appendChild(document.createTextNode('Thinking\u2026'));
+		summary.appendText('Thinking\u2026');
 		details.appendChild(summary);
 
 		const body = createDiv();

@@ -204,7 +204,9 @@ export class ConfigToolbarController {
 	 */
 	private openSourcesPopover(): void {
 		const view = this.view.view;
-		const pop = document.body.createDiv({cls: 'synapse-sources-popover'});
+		// The button's own window: in a popout the globals still point at the main window.
+		const {doc, win} = this.sourcesBtnEl;
+		const pop = doc.body.createDiv({cls: 'synapse-sources-popover'});
 		this.sourcesPopoverEl = pop;
 
 		// No message needed: probe the CLI for what this conversation would load, then re-render the
@@ -258,7 +260,7 @@ export class ConfigToolbarController {
 		});
 
 		const rect = this.sourcesBtnEl.getBoundingClientRect();
-		pop.setCssProps({'--sources-right': `${Math.max(8, window.innerWidth - rect.right)}px`, '--sources-bottom': `${window.innerHeight - rect.top + 6}px`});
+		pop.setCssProps({'--sources-right': `${Math.max(8, win.innerWidth - rect.right)}px`, '--sources-bottom': `${win.innerHeight - rect.top + 6}px`});
 
 		const onDown = (ev: MouseEvent) => {
 			const t = ev.target as Node | null;
@@ -266,11 +268,11 @@ export class ConfigToolbarController {
 			this.closeSourcesPopover();
 		};
 		const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') this.closeSourcesPopover(); };
-		document.addEventListener('mousedown', onDown, true);
-		document.addEventListener('keydown', onKey, true);
+		doc.addEventListener('mousedown', onDown, true);
+		doc.addEventListener('keydown', onKey, true);
 		this.sourcesPopoverCleanup = () => {
-			document.removeEventListener('mousedown', onDown, true);
-			document.removeEventListener('keydown', onKey, true);
+			doc.removeEventListener('mousedown', onDown, true);
+			doc.removeEventListener('keydown', onKey, true);
 		};
 	}
 
@@ -298,7 +300,7 @@ export class ConfigToolbarController {
 				});
 			}
 			const rect = select.getBoundingClientRect();
-			menu.showAtPosition({x: rect.left, y: rect.bottom, overlap: true, left: false});
+			menu.showAtPosition({x: rect.left, y: rect.bottom, overlap: true, left: false}, select.doc);
 		};
 		// Suppress the native popup on mousedown, but open the menu on click: opening on
 		// mousedown made the following mouseup/click dismiss the menu immediately.

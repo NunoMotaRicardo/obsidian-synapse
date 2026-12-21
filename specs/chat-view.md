@@ -57,6 +57,11 @@ and built in `buildUI()` via `controller.build(parent)`.
 
 ## Behavior contracts
 
+- **Popout windows.** The view can be moved into another window, so DOM listeners, focus checks,
+  floating elements and drag state use the document and window of the element involved
+  (`el.doc` / `el.win`, resolved at event time), never the globals. The composer's Enter/skill-popup
+  key listener sits on the window, so it is re-registered through `onWindowMigrated`.
+
 - **Session event wiring is compiler-checked:** `registerSessionEvents()`
   (`synapseView.ts`) and `BackgroundSession.attach()` (`src/view/backgroundSession.ts`) both register against
   `AgentService`'s `SessionEvents` map — an unknown event name or a handler expecting the wrong
@@ -247,7 +252,8 @@ and built in `buildUI()` via `controller.build(parent)`.
     and **Remove note from context**. While they differ, the state-line note gets
     `.is-detached` (dotted underline) and its tooltip names both notes. The live editor
     selection still replaces the note for the turn it's sent with — selecting text is itself a
-    user action.
+    user action. While the chat has focus, the selection is read from the most recently used
+    editor (main area or popout window), not from whichever Markdown view comes first.
   - **Persistence:** every user change, and `session.init` (the first moment a new
     conversation has an id), calls `saveConversationContext()`, which writes
     `{workingDir, notePath, scopePaths, disabledSources?, model?, agent?}` to `settings.sessionContexts[sessionId]` via

@@ -188,6 +188,8 @@ export class SessionSidebarController {
 		let startX = 0;
 		let startWidth = 0;
 		let dragging = false;
+		// The document the drag started in: the view can sit in a popout window.
+		let dragDoc: Document | null = null;
 
 		const onMouseMove = (e: MouseEvent) => {
 			if (!dragging) return;
@@ -200,10 +202,10 @@ export class SessionSidebarController {
 
 		const onMouseUp = () => {
 			dragging = false;
-			document.removeEventListener('mousemove', onMouseMove);
-			document.removeEventListener('mouseup', onMouseUp);
+			dragDoc?.removeEventListener('mousemove', onMouseMove);
+			dragDoc?.removeEventListener('mouseup', onMouseUp);
 			this.view.view.splitterEl.removeClass('is-dragging');
-			document.body.removeClass('synapse-no-select');
+			dragDoc?.body.removeClass('synapse-no-select');
 			// Re-render session list once on drag end instead of every mousemove
 			this.renderSessionList();
 		};
@@ -214,14 +216,15 @@ export class SessionSidebarController {
 			startX = e.clientX;
 			startWidth = this.sidebarWidth;
 			this.view.view.splitterEl.addClass('is-dragging');
-			document.body.addClass('synapse-no-select');
-			document.addEventListener('mousemove', onMouseMove);
-			document.addEventListener('mouseup', onMouseUp);
+			dragDoc = this.view.view.splitterEl.doc;
+			dragDoc.body.addClass('synapse-no-select');
+			dragDoc.addEventListener('mousemove', onMouseMove);
+			dragDoc.addEventListener('mouseup', onMouseUp);
 		});
 
 		this.view.view.register(() => {
-			document.removeEventListener('mousemove', onMouseMove);
-			document.removeEventListener('mouseup', onMouseUp);
+			dragDoc?.removeEventListener('mousemove', onMouseMove);
+			dragDoc?.removeEventListener('mouseup', onMouseUp);
 		});
 	}
 
