@@ -237,6 +237,20 @@ describe('tool approvals belong to the conversation that asked', () => {
 	});
 });
 
+describe('saved permission rules', () => {
+	it('gives every chat turn the app, which is what applies the plugin settings.json', async () => {
+		const sendSpy = vi.spyOn(Session.prototype, 'send');
+		try {
+			const {view, startConversation} = createHarness();
+			await startConversation('a');
+			expect(sendSpy).toHaveBeenCalledTimes(1);
+			expect(sendSpy.mock.calls[0]![0].app).toBe((view as unknown as {app: App}).app);
+		} finally {
+			sendSpy.mockRestore();
+		}
+	});
+});
+
 describe('send() while the user moves on', () => {
 	it('does not send into a conversation opened during session setup', async () => {
 		const {view, createSession, queries, send} = createHarness();

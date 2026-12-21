@@ -1019,6 +1019,8 @@ export class SynapseView extends ItemView implements ViewContext {
 			const costLimit = this.plugin.settings.loopCostThresholdUsd;
 			const message = {
 				prompt: promptForSend,
+				// Without it the plugin-folder settings.json (saved allow and deny rules) is not applied.
+				app: this.app,
 				...(additionalDirectories.length > 0 ? {additionalDirectories} : {}),
 				...(costLimit > 0 ? {maxBudgetUsd: costLimit} : {}),
 			};
