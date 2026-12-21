@@ -61,7 +61,7 @@ import type {
 // lint-only fix. Follow-up: add zod as an explicit devDependency/dependency (#115).
 // eslint-disable-next-line import/no-extraneous-dependencies -- see comment above
 import {z} from 'zod';
-import {resolveDefaultCliPath, getCliVersion, cleanEnv, isCliVersionAtLeast, withTimeout} from './runtimeManager';
+import {resolveDefaultCliPath, getCliVersion, cleanEnv, isCliVersionAtLeast, withTimeout, removeCloudProviderVars} from './runtimeManager';
 import type {ResolvedCliPath, CliPathSource} from './runtimeManager';
 import {fetchEndpointModels} from './providerModels';
 import {debugTrace} from './debug';
@@ -507,6 +507,10 @@ export class AgentService {
 			CLAUDE_AGENT_SDK_CLIENT_APP: 'obsidian-synapse/1.0.0',
 		};
 		if (modelId && this.isLocalModel(modelId) && this.localAgentEndpoint?.baseUrl?.trim()) {
+			removeCloudProviderVars(env);
+			// Settings files can carry the same variables in an `env` block; this makes the CLI
+			// ignore them there too.
+			env['CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST'] = '1';
 			env['ANTHROPIC_BASE_URL'] = this.localAgentEndpoint.baseUrl.trim();
 			env['ANTHROPIC_API_KEY'] = this.localAgentEndpoint.apiKey?.trim() || 'ollama';
 			// The CLI issues background requests (titles, summaries) with a Haiku-class model

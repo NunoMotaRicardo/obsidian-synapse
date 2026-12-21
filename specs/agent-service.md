@@ -175,7 +175,8 @@ Dual auth via `buildEnv()`:
 
 - **Subscription (OAuth):** The plugin does not inject a settings API key. `cleanEnv()` still
   inherits allowlisted environment variables, including `ANTHROPIC_` and `CLAUDE_` prefixes, so
-  existing process credentials or endpoint variables are not explicitly cleared. The CLI
+  existing process credentials or endpoint variables are not explicitly cleared (local-model
+  calls are the exception — see the `buildEnv(modelId?)` bullet below). The CLI
   manages its own OAuth login.
 - **API key:** `ANTHROPIC_API_KEY` is injected into the subprocess env from `auth.apiKey`.
 
@@ -919,7 +920,16 @@ branch in `chat()`/`inlineChat()`/`Session.send()`.
   per Ollama's own docs) for that call only. It also pins `ANTHROPIC_SMALL_FAST_MODEL` and
   `ANTHROPIC_DEFAULT_HAIKU_MODEL` to the selected local model (unless already set) so the CLI's
   background Haiku-named requests don't hit a gateway such as LiteLLM that rejects unknown
-  model names. A gateway auth failure ("Authentication Error") is rewritten by
+  model names.
+
+  Because the endpoint is a third party, the local-model branch also deletes inherited cloud
+  credentials and provider switches (`removeCloudProviderVars()` in `runtimeManager.ts`:
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, `CLAUDE_CODE_OAUTH_TOKEN`, the
+  `CLAUDE_CODE_USE_*` provider switches and related variables), and sets
+  `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` so the CLI ignores provider, endpoint and credential
+  variables coming from settings files. Claude-model calls keep the inherited environment.
+
+  A gateway auth failure ("Authentication Error") is rewritten by
   `friendlyEndpointAuthError()` (`toolErrors.ts`) to point at the endpoint API key setting.
   Local-endpoint behaviour is additive to, not a replacement of, the to, not a replacement of, the
   subscription/API-key auth branches, which run unchanged for every Claude-model call and for
