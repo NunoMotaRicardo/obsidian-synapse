@@ -36,6 +36,28 @@ interface ActiveBotSession {
 	/** Serializes message processing — each message waits for the previous one. */
 	queue: Promise<void>;
 	abortController?: AbortController | null;
+	/**
+	 * Aborted when the session is reset or the bot disconnects. Each queued task holds
+	 * this signal and drops its work once it fires.
+	 */
+	cancel: AbortController;
+}
+
+/** Wait that ends early (clearing its timer) when `signal` aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise(resolve => {
+		if (signal.aborted) {
+			resolve();
+			return;
+		}
+		const done = () => {
+			window.clearTimeout(timer);
+			signal.removeEventListener('abort', done);
+			resolve();
+		};
+		const timer = window.setTimeout(done, ms);
+		signal.addEventListener('abort', done);
+	});
 }
 
 /**
@@ -46,8 +68,11 @@ export class TelegramBotService {
 	// The seam the apiFactory fills (issue #233) — typed as the interface so tests
 	// can inject a fake; only sendReply()/downloadAttachments()/pollLoop() touch it.
 	private api: TelegramApiLike | null = null;
-	private polling = false;
-	private pollAbort: AbortController | null = null;
+	/**
+	 * One per connect() attempt, aborted by disconnect(). Asynchronous work compares
+	 * against it so nothing from a superseded connection carries on.
+	 */
+	private connection: AbortController | null = null;
 	private offset = 0;
 	status: BotConnectionStatus = 'disconnected';
 	botUsername = '';
@@ -87,25 +112,33 @@ export class TelegramBotService {
 
 	/** Connect to Telegram and start polling. */
 	async connect(botToken: string): Promise<void> {
-		if (this.polling) {
+		if (this.connection) {
 			this.disconnect();
 		}
+		const connection = new AbortController();
+		this.connection = connection;
+		const {signal} = connection;
 		this.setStatus('connecting');
 
 		// Require at least one allowed user before connecting
 		const allowedRaw = this.plugin.settings.telegramAllowedUsers.trim();
 		if (!allowedRaw) {
+			this.connection = null;
 			this.setStatus('disconnected');
 			throw new Error('Please add at least one allowed user ID before connecting.');
 		}
 
-		this.api = this.apiFactory(botToken);
+		const api = this.apiFactory(botToken);
+		this.api = api;
 
 		try {
-			const me = await this.api.getMe();
+			const me = await api.getMe();
+			if (signal.aborted) return;
 			this.botUsername = me.username ?? me.first_name;
 			new Notice(`Telegram bot @${this.botUsername} connected.`);
 		} catch (e) {
+			if (signal.aborted) return;
+			this.connection = null;
 			this.api = null;
 			this.setStatus('error');
 			const msg = e instanceof TelegramApiError ? e.description : String(e);
@@ -114,25 +147,20 @@ export class TelegramBotService {
 
 		// Load agent/skill/tool configs for session creation
 		await this.reloadConfigs();
+		if (signal.aborted) return;
 
 		this.setStatus('connected');
-		this.startPolling();
+		void this.pollLoop(api, signal);
 	}
 
 	/** Stop polling and disconnect. */
 	disconnect(): void {
-		this.polling = false;
-		if (this.pollAbort) {
-			this.pollAbort.abort();
-			this.pollAbort = null;
-		}
+		this.connection?.abort();
+		this.connection = null;
 
 		// Clear all sessions (abort any in-flight requests)
 		for (const sess of this.sessions.values()) {
-			if (sess.abortController) {
-				try { abortWithSetTimeoutShim(sess.abortController); } catch { /* ignore */ }
-				sess.abortController = null;
-			}
+			this.cancelSession(sess);
 		}
 		this.sessions.clear();
 
@@ -142,21 +170,27 @@ export class TelegramBotService {
 	}
 
 	isConnected(): boolean {
-		return this.status === 'connected' && this.polling;
+		return this.status === 'connected' && this.connection !== null;
+	}
+
+	/** Drop a session's queued work and abort its running query. */
+	private cancelSession(entry: ActiveBotSession): void {
+		entry.cancel.abort();
+		if (entry.abortController) {
+			try { abortWithSetTimeoutShim(entry.abortController); } catch { /* ignore */ }
+			entry.abortController = null;
+		}
 	}
 
 	// ── Polling ──────────────────────────────────────────────────
 
-	private startPolling(): void {
-		this.polling = true;
-		void this.pollLoop();
-	}
-
-	private async pollLoop(): Promise<void> {
-		while (this.polling && this.api) {
+	private async pollLoop(api: TelegramApiLike, signal: AbortSignal): Promise<void> {
+		while (!signal.aborted) {
 			try {
-				this.pollAbort = new AbortController();
-				const updates = await this.api.getUpdates(this.offset, 30);
+				const updates = await api.getUpdates(this.offset, 30);
+				// The request itself can't be cancelled; leaving the offset alone means
+				// the next connection receives these updates again.
+				if (signal.aborted) break;
 				for (const update of updates) {
 					this.offset = update.update_id + 1;
 					const msg = update.message ?? update.edited_message;
@@ -165,10 +199,10 @@ export class TelegramBotService {
 					}
 				}
 			} catch (e) {
-				if (!this.polling) break; // disconnect was called
+				if (signal.aborted) break;
 				console.error('Synapse Telegram: poll error', e);
 				// Back off on error
-				await new Promise(r => window.setTimeout(r, 5000));
+				await sleep(5000, signal);
 			}
 		}
 	}
@@ -217,9 +251,8 @@ export class TelegramBotService {
 		if (text === '/new') {
 			const key = sessionKey(chatId, threadId);
 			const existing = this.sessions.get(key);
-			if (existing?.abortController) {
-				try { abortWithSetTimeoutShim(existing.abortController); } catch { /* ignore */ }
-				existing.abortController = null;
+			if (existing) {
+				this.cancelSession(existing);
 			}
 			this.sessions.delete(key);
 			await this.sendReply(chatId, threadId, 'Session reset. Send a new message to start fresh.');
@@ -234,23 +267,29 @@ export class TelegramBotService {
 				sessionId: '', // will be set on first processMessage
 				lastActivity: Date.now(),
 				queue: Promise.resolve(),
+				cancel: new AbortController(),
 			};
 			this.sessions.set(key, entry);
 		}
 
 		// Queue this message so we serialize per chat/topic.
 		const currentEntry = entry;
-		entry.queue = entry.queue.then(() => this.processMessage(currentEntry, msg)).catch(() => {});
+		const cancelled = entry.cancel.signal;
+		entry.queue = entry.queue
+			.then(() => this.processMessage(currentEntry, cancelled, msg))
+			.catch((e) => console.error('Synapse Telegram: failed to handle message', e));
 	}
 
 	/** Process a single message within a serialized queue. */
-	private async processMessage(entry: ActiveBotSession, msg: TelegramMessage): Promise<void> {
+	private async processMessage(entry: ActiveBotSession, cancelled: AbortSignal, msg: TelegramMessage): Promise<void> {
+		if (cancelled.aborted) return;
+
 		const text = msg.text ?? msg.caption ?? '';
 		const chatId = msg.chat.id;
 		const threadId = msg.message_thread_id;
 
 		// Send typing indicator
-		const stopTyping = this.sendTypingLoop(chatId, threadId);
+		const stopTyping = this.sendTypingLoop(chatId, threadId, cancelled);
 
 		try {
 			entry.lastActivity = Date.now();
@@ -262,6 +301,7 @@ export class TelegramBotService {
 			// model can Read itself is the only way the content actually reaches it (same
 			// mechanism as the chat view's buildPrompt()).
 			const attachmentPaths = await this.downloadAttachments(msg);
+			if (cancelled.aborted) return;
 			let promptText = text || '(attachment)';
 			for (const att of attachmentPaths) {
 				promptText += `\n\n---\nAttached file: ${att.name}\nPath: ${att.path}`;
@@ -296,6 +336,7 @@ export class TelegramBotService {
 				timeoutMs,
 				abortController: entry.abortController,
 			});
+			if (cancelled.aborted) return;
 			if (sessionId) {
 				entry.sessionId = sessionId;
 			}
@@ -305,6 +346,7 @@ export class TelegramBotService {
 			}
 
 		} catch (e) {
+			if (cancelled.aborted) return;
 			console.error('Synapse Telegram: message handling error', e);
 			// If session is broken, clear it so next message creates a fresh one
 			if (String(e).includes('Session not found')) {
@@ -429,11 +471,13 @@ export class TelegramBotService {
 		return chunks;
 	}
 
-	/** Send typing indicator in a loop until the returned stop function is called. */
-	private sendTypingLoop(chatId: number, threadId: number | undefined): () => void {
-		let running = true;
+	/** Send typing indicator in a loop until stopped or `cancelled` aborts. */
+	private sendTypingLoop(chatId: number, threadId: number | undefined, cancelled: AbortSignal): () => void {
+		const stop = new AbortController();
+		const onCancel = () => stop.abort();
+		cancelled.addEventListener('abort', onCancel);
 		const loop = async () => {
-			while (running && this.api) {
+			while (!stop.signal.aborted && this.api) {
 				try {
 					await this.api.sendChatAction({
 						chat_id: chatId,
@@ -441,11 +485,14 @@ export class TelegramBotService {
 						...(threadId != null ? {message_thread_id: threadId} : {}),
 					});
 				} catch { /* ignore */ }
-				await new Promise(r => window.setTimeout(r, TYPING_INTERVAL));
+				await sleep(TYPING_INTERVAL, stop.signal);
 			}
 		};
 		void loop();
-		return () => { running = false; };
+		return () => {
+			cancelled.removeEventListener('abort', onCancel);
+			stop.abort();
+		};
 	}
 
 	// ── Attachments ──────────────────────────────────────────────

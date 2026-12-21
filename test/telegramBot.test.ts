@@ -97,6 +97,8 @@ class FakeTelegramApi implements TelegramApiLike {
 	readonly token: string;
 	getMeCalls = 0;
 	getMeError?: Error;
+	/** When set, getMe() parks on it — lets tests act while a connect is in progress. */
+	getMeGate?: Promise<void>;
 	getUpdatesCalls: Array<{offset?: number; timeout?: number}> = [];
 	/** Successful `sendMessage` calls only — a call that throws (a queued error) is *not* recorded; count every attempt via `sendMessageAttempts`. */
 	sentMessages: SentMessage[] = [];
@@ -110,10 +112,11 @@ class FakeTelegramApi implements TelegramApiLike {
 	downloadResponses: Record<string, ArrayBuffer> = {};
 
 	private pendingUpdates: TelegramUpdate[] = [];
-	private waitingPoll: {
+	/** Every long poll still parked, oldest first — a reconnect leaves the old one in flight. */
+	private waitingPolls: Array<{
 		resolve: (updates: TelegramUpdate[]) => void;
 		reject: (err: unknown) => void;
-	} | null = null;
+	}> = [];
 
 	constructor(token: string) {
 		this.token = token;
@@ -121,6 +124,7 @@ class FakeTelegramApi implements TelegramApiLike {
 
 	async getMe(): Promise<TelegramUser> {
 		this.getMeCalls++;
+		if (this.getMeGate) await this.getMeGate;
 		if (this.getMeError !== undefined) {
 			// Typed Error | undefined (only-throw-error) — tests store a real
 			// Error/TelegramApiError here, just like the real client throws.
@@ -139,29 +143,24 @@ class FakeTelegramApi implements TelegramApiLike {
 		// Park until pushUpdates()/failPendingPoll() — mirrors the real 30s
 		// long-poll without any test waiting on it.
 		return new Promise<TelegramUpdate[]>((resolve, reject) => {
-			this.waitingPoll = {resolve, reject};
+			this.waitingPolls.push({resolve, reject});
 		});
 	}
 
 	/** Program the next poll result (buffered even before the first getUpdates call). */
 	pushUpdates(updates: TelegramUpdate[]): void {
 		this.pendingUpdates.push(...updates);
-		const waiting = this.waitingPoll;
-		if (waiting) {
+		const waiting = this.waitingPolls.splice(0);
+		if (waiting.length > 0) {
 			const ready = this.pendingUpdates;
 			this.pendingUpdates = [];
-			this.waitingPoll = null;
-			waiting.resolve(ready);
+			for (const poll of waiting) poll.resolve(ready);
 		}
 	}
 
 	/** Reject an in-flight long-poll (exercises pollLoop's error/backoff path). */
 	failPendingPoll(error: Error): void {
-		const waiting = this.waitingPoll;
-		if (waiting) {
-			this.waitingPoll = null;
-			waiting.reject(error);
-		}
+		for (const poll of this.waitingPolls.splice(0)) poll.reject(error);
 	}
 
 	async sendMessage(params: SentMessage): Promise<TelegramMessage> {
@@ -821,6 +820,130 @@ describe('TelegramBotService poll loop resilience', () => {
 		await flush();
 		expect(h.fake.getUpdatesCalls).toHaveLength(2);
 		expect(h.bot.status).toBe('connected');
+		errorSpy.mockRestore();
+	});
+});
+// ---------------------------------------------------------------------------
+// Disconnect, reset and connect races — stale work must be dropped.
+// ---------------------------------------------------------------------------
+
+function deferred(): {promise: Promise<void>; resolve: () => void} {
+	let resolve!: () => void;
+	const promise = new Promise<void>(r => {
+		resolve = r;
+	});
+	return {promise, resolve};
+}
+
+describe('TelegramBotService disconnect stops work', () => {
+	it('never runs messages that were still queued at disconnect, nor replies to the in-flight one', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.gate('msg one');
+		h.send(userMessage({text: 'msg one'}));
+		h.send(userMessage({text: 'msg two'}));
+		await flush();
+
+		h.bot.disconnect();
+		await h.bot.connect('TEST_TOKEN');
+		h.releaseGate('msg one');
+		await flush();
+
+		expect(h.inlineChatCalls).toHaveLength(1);
+		expect(h.sentMessages).toHaveLength(0);
+	});
+
+	it('discards updates delivered by a long poll that was in flight at disconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.bot.disconnect();
+		h.send(userMessage({text: 'too late'}));
+		await flush();
+		expect(h.inlineChatCalls).toHaveLength(0);
+	});
+
+	it('discards messages queued before /new', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.gate('msg one');
+		h.send(userMessage({text: 'msg one'}));
+		h.send(userMessage({text: 'msg two'}));
+		await flush();
+		h.send(userMessage({text: '/new'}));
+		await flush();
+		h.releaseGate('msg one');
+		await flush();
+
+		expect(h.inlineChatCalls).toHaveLength(1);
+		expect(h.sentMessages.map(m => m.text)).toEqual(['Session reset. Send a new message to start fresh.']);
+	});
+});
+
+describe('TelegramBotService connect races', () => {
+	it('does not start polling when disconnected during getMe', async () => {
+		const h = makeHarness();
+		const getMe = deferred();
+		h.fake.getMeGate = getMe.promise;
+		const connecting = h.bot.connect('TEST_TOKEN');
+		await flush();
+		h.bot.disconnect();
+		getMe.resolve();
+		await connecting;
+		await flush();
+
+		expect(h.fake.getUpdatesCalls).toHaveLength(0);
+		expect(h.bot.status).toBe('disconnected');
+	});
+
+	it('does not start polling when disconnected while configs load', async () => {
+		const h = makeHarness();
+		const configs = deferred();
+		vi.spyOn(h.bot, 'reloadConfigs').mockReturnValue(configs.promise);
+		const connecting = h.bot.connect('TEST_TOKEN');
+		await flush();
+		h.bot.disconnect();
+		configs.resolve();
+		await connecting;
+		await flush();
+
+		expect(h.fake.getUpdatesCalls).toHaveLength(0);
+		expect(h.bot.status).toBe('disconnected');
+	});
+
+	it('keeps a single poll loop when a second connect() arrives while connecting', async () => {
+		const h = makeHarness();
+		const getMe = deferred();
+		h.fake.getMeGate = getMe.promise;
+		const first = h.bot.connect('TEST_TOKEN');
+		const second = h.bot.connect('TEST_TOKEN');
+		getMe.resolve();
+		await Promise.all([first, second]);
+		await flush();
+
+		expect(h.fake.getUpdatesCalls).toHaveLength(1);
+		expect(h.bot.status).toBe('connected');
+	});
+
+	it('leaves one poll loop after disconnect then reconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.bot.disconnect();
+		await connectBot(h);
+		// Both the stale and the new poll resolve; only the new loop may poll again.
+		h.send(userMessage({text: 'once'}));
+		await flush();
+		expect(h.fake.getUpdatesCalls).toHaveLength(3);
+		expect(h.inlineChatCalls).toHaveLength(1);
+	});
+
+	it('clears the poll backoff timer on disconnect', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.failPendingPoll(new Error('poll boom'));
+		await flush();
+		h.bot.disconnect();
+		expect(vi.getTimerCount()).toBe(0);
 		errorSpy.mockRestore();
 	});
 });

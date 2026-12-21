@@ -820,7 +820,9 @@ export class SynapseSettingTab extends PluginSettingTab {
 						button.setButtonText('Connecting…');
 						try {
 							await this.plugin.connectTelegram();
-							updateStatusDisplay(`Connected as @${this.plugin.telegramBot!.botUsername}`);
+							// A disconnect during the attempt resolves it without connecting.
+							const bot = this.plugin.telegramBot;
+							updateStatusDisplay(bot?.isConnected() ? `Connected as @${bot.botUsername}` : '');
 						} catch (e) {
 							updateStatusDisplay(`Connection failed: ${String(e)}`, true);
 						} finally {
