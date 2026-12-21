@@ -388,13 +388,18 @@ an in-process MCP server (`delegation`), implemented with `createSdkMcpServer()`
 - **Gating:** Gated on `isLocalAgentEndpointConfigured()`. If no local agent endpoint
   is configured, the delegation server is omitted from query options.
 - **Tools exposed:** `cheap_generate` (single prompts/sub-tasks) and `bulk_summarize`
-  (multi-item summaries processed in parallel via `Promise.allSettled`).
+  (multi-item summaries). `bulk_summarize` runs at most three sub-queries at once (each is a
+  separate CLI process), returns results in item order, limits each item to five minutes, and
+  forwards the tool call's abort signal: once cancelled, running items are aborted and no more
+  are started. A failed or cancelled item is reported as `Item failed: …` without affecting the
+  others.
 - **Routing:** the tool handler resolves the endpoint's default model
   (`resolveEndpointDefaultModel()`, the first entry of `fetchEndpointModels()`'s catalogue) and
   delegates via `chat()` — the same real-Agent-SDK path a direct local-model chat query takes.
-- **Caching:** the resolved default model ID is cached per base URL. The delegation server
-  instance is cached but invalidated when `isLocalAgentEndpointConfigured()` returns false.
-  Call `clearDelegationCache()` when the endpoint config changes.
+- **Caching:** the resolved default model ID is cached per base URL; call
+  `clearDelegationCache()` when the endpoint config changes. The server itself is **not**
+  cached: the SDK connects the instance to each query's transport and an instance accepts only
+  one, so sharing it would leave an overlapping query without the tools.
 
 `routeQueryOptions()` automatically merges the delegation MCP server into `mcpServers` whenever
 the local agent endpoint is configured.
