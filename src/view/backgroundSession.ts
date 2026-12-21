@@ -25,6 +25,7 @@
  */
 import type {Session, SessionEvents} from '../agentService';
 import {TaskPlanTracker} from '../taskPlanTracker';
+import {exceededLimitReason, newRunCounters, type LimitSettings, type RunCounters} from './runLimits';
 import type {ChatMessage} from '../types';
 
 /** Same shape as `SynapseView.turnUsage` — see its doc comment there. */
@@ -50,7 +51,13 @@ export interface BackgroundSessionCallbacks {
 	 * switches back doesn't lose this run's contribution to the baseline.
 	 */
 	onRunResult(cumulativeCostUsd: number): void;
+	/** Current turn/token limits, read on every check. */
+	limits?(): LimitSettings;
+	/** The hidden run ended by itself; called at most once. `costUsd` is absent when unknown. */
+	onFinished?(outcome: RunOutcome, costUsd?: number): void;
 }
+
+export type RunOutcome = 'finished' | 'failed' | 'limit';
 
 export interface BackgroundSessionInit {
 	sessionId: string;
@@ -64,6 +71,7 @@ export interface BackgroundSessionInit {
 	turnStartTime: number;
 	turnToolsUsed: string[];
 	turnUsage: TurnUsage | null;
+	runCounters?: RunCounters;
 }
 
 export class BackgroundSession {
@@ -79,6 +87,10 @@ export class BackgroundSession {
 	turnStartTime: number;
 	turnToolsUsed: string[];
 	turnUsage: TurnUsage | null;
+	/** Shared with the view while in front, so limits cover the whole run. */
+	readonly runCounters: RunCounters;
+	private reported = false;
+	private costUsd: number | undefined;
 	/** The single plan-state owner for this hidden session (audit §3) — live, not a snapshot. */
 	readonly taskPlanTracker: TaskPlanTracker = new TaskPlanTracker();
 
@@ -96,6 +108,7 @@ export class BackgroundSession {
 		this.turnStartTime = init.turnStartTime;
 		this.turnToolsUsed = init.turnToolsUsed;
 		this.turnUsage = init.turnUsage;
+		this.runCounters = init.runCounters ?? newRunCounters();
 	}
 
 	/**
@@ -114,17 +127,21 @@ export class BackgroundSession {
 		this.unsubscribers.push(
 			on('assistant.turn_start', () => {
 				if (this.turnStartTime === 0) this.turnStartTime = Date.now();
+				this.runCounters.turns++;
+				this.checkLimits(callbacks);
 			}),
 			on('assistant.reasoning_delta', (data) => {
+				if (this.runCounters.autoCancelled) return;
 				this.streamingReasoning += data.deltaContent;
 				this.reasoningComplete = false;
 			}),
 			on('assistant.message_delta', (data) => {
+				if (this.runCounters.autoCancelled) return;
 				this.streamingContent += data.deltaContent;
 				// No DOM rendering — session is hidden.
 			}),
 			on('assistant.message', (data) => {
-				if (data.content !== this.streamingContent) {
+				if (!this.runCounters.autoCancelled && data.content !== this.streamingContent) {
 					this.streamingContent = data.content;
 				}
 			}),
@@ -139,36 +156,32 @@ export class BackgroundSession {
 					this.turnUsage.outputTokens += data.outputTokens;
 					if (data.model) this.turnUsage.model = data.model;
 				}
+				this.runCounters.totalTokens += data.inputTokens + data.outputTokens;
+				this.checkLimits(callbacks);
 			}),
-			on('assistant.run_result', () => {
+			on('assistant.run_result', (data) => {
+				if (!data.costUnknown) this.costUsd = data.totalCostUsd;
 				// Raw cumulative total, not the per-run delta already in this event — same
 				// value the foreground `assistant.run_result` handler persists (synapseView.ts).
 				if (typeof session.cumulativeCostUsd === 'number') {
 					callbacks.onRunResult(session.cumulativeCostUsd);
 				}
 			}),
-			on('session.idle', () => {
-				if (this.streamingContent || this.streamingReasoning) {
-					this.messages.push({
-						id: `a-${Date.now()}`,
-						role: 'assistant',
-						content: this.streamingContent,
-						reasoning: this.streamingReasoning || undefined,
-						timestamp: Date.now(),
-					});
-				}
+			on('session.idle', (data) => {
+				this.pushAssistantMessage();
 				this.resetTurn();
 				callbacks.onIdle();
+				if (!data.stopped) this.report(callbacks, 'finished');
 			}),
 			on('session.error', (data) => {
-				this.messages.push({
-					id: `i-${Date.now()}`,
-					role: 'info',
-					content: `Error: ${data.error || 'Unknown error'}`,
-					timestamp: Date.now(),
-				});
+				// A limit cancelled here was already explained; the interrupt's error adds nothing.
+				if (this.runCounters.autoCancelled) return;
+				// A limit stop may end without session.idle, so keep what was written.
+				if (data.limit) this.pushAssistantMessage();
+				this.pushInfo(data.limit ? data.error : `Error: ${data.error || 'Unknown error'}`);
 				this.resetTurn();
 				callbacks.onError();
+				if (!data.stopped) this.report(callbacks, data.limit ? 'limit' : 'failed');
 			}),
 			on('tool.execution_start', (data) => {
 				const {toolName, toolCallId, input: toolInput} = data;
@@ -188,6 +201,44 @@ export class BackgroundSession {
 	detach(): void {
 		for (const unsub of this.unsubscribers) unsub();
 		this.unsubscribers = [];
+	}
+
+	private checkLimits(callbacks: BackgroundSessionCallbacks): void {
+		const settings = callbacks.limits?.();
+		if (!settings || !this.isStreaming || this.runCounters.autoCancelled) return;
+		const reason = exceededLimitReason(this.runCounters, settings);
+		if (!reason) return;
+		this.runCounters.autoCancelled = true;
+		void this.session.abort().catch(() => {});
+		// A forced abort ends without session.idle, so close the run here.
+		this.pushAssistantMessage();
+		this.pushInfo(reason);
+		this.resetTurn();
+		callbacks.onIdle();
+		this.report(callbacks, 'limit');
+	}
+
+	private report(callbacks: BackgroundSessionCallbacks, outcome: RunOutcome): void {
+		if (this.reported) return;
+		this.reported = true;
+		callbacks.onFinished?.(outcome, this.costUsd);
+	}
+
+	private pushAssistantMessage(): void {
+		if (!this.streamingContent && !this.streamingReasoning) return;
+		this.messages.push({
+			id: `a-${Date.now()}`,
+			role: 'assistant',
+			content: this.streamingContent,
+			reasoning: this.streamingReasoning || undefined,
+			timestamp: Date.now(),
+		});
+		this.streamingContent = '';
+		this.streamingReasoning = '';
+	}
+
+	private pushInfo(content: string): void {
+		this.messages.push({id: `i-${Date.now()}`, role: 'info', content, timestamp: Date.now()});
 	}
 
 	private resetTurn(): void {
