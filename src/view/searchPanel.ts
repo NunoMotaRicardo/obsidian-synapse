@@ -598,6 +598,7 @@ export class SearchPanelController {
 			app: this.view.app,
 			canUseTool: autoApproveReadOnlyTools,
 			abortController: abort,
+			surface: 'search',
 		});
 		if (abort.signal.aborted) return;
 		this.renderSearchResults(content || '', query);
@@ -621,6 +622,7 @@ export class SearchPanelController {
 			app: this.view.app,
 			canUseTool: autoApproveReadOnlyTools,
 			abortController: abort,
+			surface: 'search',
 		});
 
 		// Name the session (skip if the query never got an id, e.g. aborted)

@@ -86,6 +86,7 @@ interface InlineChatCall {
 	abortController?: AbortController;
 	onEvent?: (msg: unknown) => void;
 	maxBudgetUsd?: number;
+	surface?: string;
 }
 
 interface PendingGate {
@@ -256,6 +257,9 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean; ma
 	} as unknown as App;
 
 	const mockPlugin = {
+		runLedger: {
+			summary: async () => ({today: {costUsd: 0.5, runs: 2, unknownCost: 0}, week: {costUsd: 4, runs: 9, unknownCost: 1}}),
+		},
 		settings: {
 			telegramAllowedUsers: opts?.allowedUsers ?? '111',
 			featureAgents: {telegram: ''},
@@ -272,6 +276,7 @@ function makeHarness(opts?: {allowedUsers?: string; defaultFactory?: boolean; ma
 					resume: options.resume,
 					abortController: options.abortController,
 					maxBudgetUsd: options.maxBudgetUsd,
+					surface: options.surface,
 				});
 				for (const event of events) options.onEvent?.(event);
 				// Gates park this reply until the test releases the match — how the
@@ -1303,5 +1308,30 @@ describe('TelegramBotService run limits', () => {
 		expect(h.sentMessages[2]?.text).toContain(wording);
 		expect(h.sentMessages[2]?.text).not.toContain('Error:');
 		errorSpy.mockRestore();
+	});
+});
+
+describe('TelegramBotService spend', () => {
+	it('/cost answers with today and the last 7 days, without running the model', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/cost'}));
+		await flush();
+
+		expect(h.inlineChatCalls).toHaveLength(0);
+		expect(h.sentMessages.map(m => m.text)).toEqual([
+			'Today: $0.50 (2 runs)\nLast 7 days: $4.00 (9 runs, 1 without a known cost)',
+		]);
+	});
+
+	it('/help lists /cost, and runs are filed under telegram', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		h.send(userMessage({text: '/help'}));
+		h.send(userMessage({text: 'hello'}));
+		await flush();
+
+		expect(h.sentMessages[0]?.text).toContain('/cost');
+		expect(h.inlineChatCalls[0]?.surface).toBe('telegram');
 	});
 });

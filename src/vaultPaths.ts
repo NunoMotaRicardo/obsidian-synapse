@@ -88,6 +88,12 @@ export function getSynapseSettingsVaultPath(app: App): string {
 	return `${app.vault.configDir}/plugins/${SYNAPSE_PLUGIN_ID}/settings.json`;
 }
 
+/** Absolute path of the run ledger, in the plugin's own folder next to `data.json`. */
+export function getRunLedgerPath(app: App): string {
+	const normalizedBase = getVaultBasePath(app).replace(/\\/g, '/');
+	return `${normalizedBase}/${app.vault.configDir}/plugins/${SYNAPSE_PLUGIN_ID}/run-ledger.jsonl`;
+}
+
 /**
  * Absolute on-disk path to the plugin's settings layer (issue #194), the file
  * `AgentService.loadVaultSettings()` reads. Purely path derivation: this does not check whether

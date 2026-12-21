@@ -644,3 +644,17 @@ describe('notice when a hidden conversation ends', () => {
 		expect(harness.notices).toEqual([]);
 	});
 });
+
+describe('where a conversation is filed', () => {
+	it('follows it to the background and back', async () => {
+		const {view, sessions, startConversation} = createHarness();
+		await startConversation('a');
+		expect(sessions[0]!.surface).toBe('chat');
+
+		view.newConversation();
+		expect(sessions[0]!.surface).toBe('background');
+
+		await view.sidebar.selectSession('a');
+		expect(sessions[0]!.surface).toBe('chat');
+	});
+});
