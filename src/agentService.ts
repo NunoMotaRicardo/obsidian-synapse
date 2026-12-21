@@ -426,6 +426,7 @@ export {
 	autoApproveReadOnlyTools,
 };
 export type {
+	RunLimit,
 	SessionEvents,
 	SessionEvent,
 	QueryMetadataCache,
