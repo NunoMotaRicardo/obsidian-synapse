@@ -165,7 +165,7 @@ const askOptions = (extra: Record<string, unknown> = {}) => ({
 const allow = {result: {behavior: 'allow', updatedInput: {}}, persistRules: []};
 
 beforeEach(() => {
-	vi.spyOn(obsidian, 'Notice').mockImplementation(function (message: unknown) { h.notices.push(String(message)); } as never);
+	vi.spyOn(obsidian, 'Notice').mockImplementation(function (message: unknown) { h.notices.push(String(message)); });
 	h.approvals.length = 0;
 	h.notices.length = 0;
 	h.materialize.mockReset().mockImplementation(async () => new Map());
