@@ -33,6 +33,7 @@ boundaries, subprocesses, and privacy disclosures are maintained in
 | agent-service (SDK shims) | [agent-service.md](agent-service.md) | `src/sdkShims.ts` | Electron compatibility shims: top-level `setMaxListeners` wrapper + reload-safe refcounted `setTimeout` shim (`installSetTimeoutShim`/`uninstallSetTimeoutShim`/`abortWithSetTimeoutShim`) |
 | agent-service (permissions) | [agent-service.md](agent-service.md) | `src/permissions.ts` | Session-scoped permission updates, in-memory grant settings, vault settings layer merge |
 | agent-service (session) | [agent-service.md](agent-service.md) | `src/session.ts` | `Session` wrapper (`send`/`abort`/`dispatch`/`convertToSessionEvent`), `SessionEvents` map, `QueryMetadataCache` + refresh, `sendAndWaitWithAbort`, `resolveResumeSessionId`, `autoApproveReadOnlyTools` |
+| run ledger | [agent-service.md](agent-service.md) | `src/runRecorder.ts`, `src/runLedger.ts` | One metadata line per finished run; spend totals |
 | task-plan tracker | [chat-view.md](chat-view.md) | `src/taskPlanTracker.ts` | `TaskPlanTracker` — the single TodoWrite/TaskCreate/TaskUpdate plan-state owner for foreground + background paths (DOM-free), plus the plan payload parse functions |
 | runtime-manager | [runtime-manager.md](runtime-manager.md) | `src/runtimeManager.ts` | CLI binary resolution, version/protocol check, install guidance |
 | settings | [settings.md](settings.md) | `src/settings.ts` | Settings tab, provider/model config, persisted options |

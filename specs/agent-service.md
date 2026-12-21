@@ -538,6 +538,38 @@ handler uses. This keeps `BackgroundSession` itself free of any settings/storage
 calls a callback, same pattern as `onIdle`/`onError`) while ensuring a run that finishes hidden
 still updates the baseline before a plugin reload, rather than overstating the next cold resume.
 
+## Run ledger
+
+Every query `AgentService` starts is wrapped by `recordRun()` (`runRecorder.ts`), which appends
+one entry to `RunLedger` (`runLedger.ts`) when the query reports its `result`, or when it ends
+without one after having answered (stopped or broken off). This is the only capture point, so no
+surface records twice. Recording is not awaited and its failures are swallowed (`debugTrace`).
+
+**File.** `<configDir>/plugins/claude-synapse/run-ledger.jsonl`, one JSON object per line, next to
+`data.json` and outside the vault's notes. Appends are serialized; once a day the file is rewritten
+without entries older than 90 days and without unreadable lines.
+
+| Field | Content |
+|---|---|
+| `ts` | When the run ended (ISO 8601) |
+| `surface` | `chat`, `background` (a chat hidden when it ended), `telegram`, `editor` or `search`; delegation sub-queries count as `chat` |
+| `status` | `success`, `error`, `max_turns`, `max_budget` or `stopped` |
+| `model`, `sessionId` | When known |
+| `costUsd` | This run only; absent when unknown |
+| `sessionTotalUsd` | The session total the CLI reported, used to derive the next run's cost |
+| `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` | Main conversation only (`result.usage`) |
+| `turns` | `result.num_turns` |
+
+It never holds prompts, replies, note names or paths, and nothing is sent anywhere.
+
+**Cost.** A new session records `total_cost_usd`. A resumed one records the difference from the
+latest known total for that session (ledger, or the baseline `Session` holds). `costUsd` is left
+out when that cannot be derived (unknown CLI version or earlier total, or a total that went
+backwards), when there is no result, when a failed result reports zero, and for local endpoint
+models, whose CLI dollar estimate is not what they cost.
+
+`RunLedger.summary()` sums the local calendar day and the last 7 calendar days including today.
+
 ## Compaction event mapping
 
 `Session.convertToSessionEvent()` converts SDK `compact_boundary` system messages
