@@ -50,7 +50,10 @@ beforeEach(async () => {
 	await service.ensureConnected();
 });
 
-const drain = async (stream: AsyncIterable<unknown>) => { for await (const _ of stream) { /* consume */ } };
+const drain = async (stream: AsyncIterable<unknown>) => {
+	const iterator = stream[Symbol.asyncIterator]();
+	while (!(await iterator.next()).done) { /* consume */ }
+};
 
 describe('run capture', () => {
 	it('records a chat run once, without any text', async () => {
@@ -58,7 +61,7 @@ describe('run capture', () => {
 		await drain(service.createQuery({prompt: 'secret prompt', queryOptions: {cwd: '/secret/dir'}}));
 
 		expect(entries).toEqual([{
-			ts: expect.any(String), surface: 'chat', status: 'success', model: 'claude-test', sessionId: 's1',
+			ts: expect.any(String) as string, surface: 'chat', status: 'success', model: 'claude-test', sessionId: 's1',
 			costUsd: 0.5, sessionTotalUsd: 0.5, turns: 2,
 			inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40,
 		}]);

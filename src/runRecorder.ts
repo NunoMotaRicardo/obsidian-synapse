@@ -119,6 +119,6 @@ export function recordRun(stream: Query, ledger: RunLedger | undefined, context:
 			// Stopped or broken off before a result: it still ran, and may have cost money.
 			if (started && !recorded) record(undefined, stopped() ? 'stopped' : 'error');
 		}
-	} as unknown as Query[typeof Symbol.asyncIterator];
+	} as Query[typeof Symbol.asyncIterator];
 	return stream;
 }
