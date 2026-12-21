@@ -363,11 +363,18 @@ This resolution does not happen inside `AgentService`. `resolveModelForAgent(age
 fallback)` (`view/sessionConfig.ts`) matches the agent's `model` string against the available
 `ModelInfo[]` and falls back to the caller-supplied default when nothing matches. The tier
 search itself — exact id/name/`resolvedModel` match, then substring, then a `haiku`/`sonnet`/
-`opus`/`flash`/`pro` keyword fallback — is **one shared function owned by this module**:
+`opus`/`flash`/`pro` keyword fallback — is **one shared function owned by this module**
+(the Default row's empty id is ignored by the substring step, so it cannot absorb every name):
 `matchModelTiers(target, models)` (`agentService.ts`, audit rec 4), which
 `AgentService#resolveValidModel` delegates to as well (see "Model list mapping" above);
 `resolveModelForAgent` is a thin wrapper keeping only its own `!agent?.model` → `fallback`
 precondition and `?? fallback` semantics.
+
+`resolveValidModel()` adds two rules of its own. With a local agent endpoint configured, the
+endpoint's rows are not candidates, so a Claude id never drifts onto a local model. An unmatched
+name resolves to `undefined` (the CLI picks its default), except that before the model list is
+fetched a `claude-*` id or family alias is passed through unchanged.
+
 Callers resolve the model this way *before* building `Options` — `configToolbar.ts`,
 `synapseView.ts`, `searchPanel.ts`, and `telegramBot.ts` all call it directly — so by the time
 `AgentService.routeQueryOptions(options, app?)` (private; see "Vault settings layer" above) runs,

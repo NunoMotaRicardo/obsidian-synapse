@@ -173,6 +173,9 @@ export interface ModelInfo {
  */
 const MODEL_KEYWORDS = ['haiku', 'sonnet', 'opus', 'flash', 'pro'] as const;
 
+/** Full `claude-*` ids and the CLI's family aliases (optionally suffixed, e.g. `sonnet[1m]`). */
+const CLAUDE_MODEL_NAME = /^(claude-|(haiku|sonnet|opus|fable)(\[|$))/i;
+
 /**
  * Minimum Claude Code CLI version that accepts `pluginDelivery: 'initialize'` (issue #265). An
  * older CLI exits at startup with an unknown-option error when given the option at all, so
@@ -209,7 +212,7 @@ export function matchModelTiers(target: string, models: ModelInfo[]): ModelInfo 
 		m => m.id.toLowerCase() === needle || m.name.toLowerCase() === needle || m.resolvedModel?.toLowerCase() === needle
 	);
 	if (!match) {
-		match = models.find(m => m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle) || needle.includes(m.id.toLowerCase()));
+		match = models.find(m => m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle) || (m.id !== '' && needle.includes(m.id.toLowerCase())));
 	}
 	if (!match) {
 		for (const key of MODEL_KEYWORDS) {
@@ -761,11 +764,16 @@ export class AgentService {
 	resolveValidModel(modelId?: string): string | undefined {
 		if (!modelId) return undefined;
 		if (this.isLocalModel(modelId)) return modelId;
-		const allModels = this.getModels();
-		if (allModels.length === 0) return modelId;
-
-		const target = modelId.toLowerCase();
-		return matchModelTiers(target, allModels)?.id;
+		// With an endpoint configured its catalogue rows are local, and a Claude id must not
+		// drift onto one through the fuzzy tiers.
+		const candidates = this.isLocalAgentEndpointConfigured()
+			? this.getModels().filter(m => !this.isLocalModel(m.id))
+			: this.getModels();
+		const match = matchModelTiers(modelId, candidates);
+		if (match) return match.id;
+		// Before the model list is fetched there is nothing to validate a Claude name against,
+		// so dropping it would silently replace the user's choice with the CLI default.
+		return this.sdkModels.length === 0 && CLAUDE_MODEL_NAME.test(modelId) ? modelId : undefined;
 	}
 
 	/** Invalidate the cached delegation server (call when the local agent endpoint config changes). */
