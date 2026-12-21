@@ -1080,3 +1080,39 @@ describe('TelegramBotService reply retries', () => {
 		expect(h.fake.sendMessageAttempts).toBe(1);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// Attachment failures
+// ---------------------------------------------------------------------------
+
+describe('TelegramBotService attachment failures', () => {
+	it('names the file that failed, in the chat and in the prompt', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.getFile = async () => {
+			throw new TelegramApiError(400, 'Bad Request: file is too big');
+		};
+		h.send(userMessage({text: 'read this', document: {file_id: 'doc', file_unique_id: 'd', file_name: 'huge.pdf'}}));
+		await flush();
+
+		expect(h.sentMessages[0]?.text).toContain('huge.pdf');
+		expect(h.sentMessages[0]?.text).toContain('file is too big');
+		expect(h.inlineChatCalls[0]?.prompt).toContain('huge.pdf');
+		expect(h.inlineChatCalls[0]?.prompt).toContain('could not be downloaded');
+		errorSpy.mockRestore();
+	});
+
+	it('treats a file Telegram gives no path for as failed', async () => {
+		const h = makeHarness();
+		await connectBot(h);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		h.fake.fileResponses['doc'] = {file_id: 'doc', file_unique_id: 'd'};
+		h.send(userMessage({text: 'read this', document: {file_id: 'doc', file_unique_id: 'd', file_name: 'lost.pdf'}}));
+		await flush();
+
+		expect(h.sentMessages[0]?.text).toContain('lost.pdf');
+		expect(h.inlineChatCalls[0]?.prompt).toContain('could not be downloaded');
+		errorSpy.mockRestore();
+	});
+});

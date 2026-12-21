@@ -308,11 +308,19 @@ export class TelegramBotService {
 			// accepts `prompt: string | AsyncIterable<SDKUserMessage>` — so a real path the
 			// model can Read itself is the only way the content actually reaches it (same
 			// mechanism as the chat view's buildPrompt()).
-			const attachmentPaths = await this.downloadAttachments(msg);
+			const {saved, failed} = await this.downloadAttachments(msg, cancelled);
 			if (cancelled.aborted) return;
 			let promptText = text || '(attachment)';
-			for (const att of attachmentPaths) {
+			for (const att of saved) {
 				promptText += `\n\n---\nAttached file: ${att.name}\nPath: ${att.path}`;
+			}
+			if (failed.length > 0) {
+				for (const att of failed) {
+					promptText += `\n\n---\nAttached file: ${att.name}\nThis file could not be downloaded, so its content is not available.`;
+				}
+				const list = failed.map(att => `${att.name} (${att.reason})`).join(', ');
+				await this.sendReply(chatId, threadId, `Couldn't download: ${list}`, msg.message_id, cancelled);
+				if (cancelled.aborted) return;
 			}
 
 			// Per-turn volatile context (issue #201) — Working directory and the current agent
@@ -528,10 +536,14 @@ export class TelegramBotService {
 
 	// ── Attachments ──────────────────────────────────────────────
 
-	private async downloadAttachments(msg: TelegramMessage): Promise<Array<{name: string; path: string}>> {
-		if (!this.api) return [];
-
-		const results: Array<{name: string; path: string}> = [];
+	private async downloadAttachments(msg: TelegramMessage, cancelled: AbortSignal): Promise<{
+		saved: Array<{name: string; path: string}>;
+		failed: Array<{name: string; reason: string}>;
+	}> {
+		const saved: Array<{name: string; path: string}> = [];
+		const failed: Array<{name: string; reason: string}> = [];
+		const api = this.api;
+		if (!api) return {saved, failed};
 		const filesToDownload: Array<{fileId: string; name: string}> = [];
 
 		// Photos — pick the largest resolution
@@ -557,11 +569,14 @@ export class TelegramBotService {
 		}
 
 		for (const file of filesToDownload) {
+			if (cancelled.aborted) break;
 			try {
-				const fileInfo = await this.api.getFile(file.fileId);
-				if (!fileInfo.file_path) continue;
+				const fileInfo = await api.getFile(file.fileId);
+				if (cancelled.aborted) break;
+				if (!fileInfo.file_path) throw new Error('Telegram returned no file path');
 
-				const data = await this.api.downloadFile(fileInfo.file_path);
+				const data = await api.downloadFile(fileInfo.file_path);
+				if (cancelled.aborted) break;
 
 				// Save to persistent vault-managed attachment storage; files are not cleaned up automatically.
 				const attachmentDir = normalizePath(`${SYNAPSE_FOLDER}/bot-attachments`);
@@ -573,13 +588,15 @@ export class TelegramBotService {
 				await this.plugin.app.vault.createBinary(filePath, data);
 
 				const basePath = this.getVaultBasePath();
-				results.push({name: safeName, path: `${basePath}/${filePath}`});
+				saved.push({name: safeName, path: `${basePath}/${filePath}`});
 			} catch (e) {
 				console.error(`Synapse Telegram: failed to download file ${file.name}`, e);
+				const reason = e instanceof TelegramApiError ? e.description : e instanceof Error ? e.message : String(e);
+				failed.push({name: file.name, reason});
 			}
 		}
 
-		return results;
+		return {saved, failed};
 	}
 
 	// ── Helpers ──────────────────────────────────────────────────
