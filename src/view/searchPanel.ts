@@ -291,6 +291,7 @@ export class SearchPanelController {
 
 	/** Disconnect both search sessions (view unload / mode switch cleanup). */
 	async disconnect(): Promise<void> {
+		if (this.isSearching) this.stopRunningSearch();
 		if (this.basicSearchSession) {
 			try { await this.basicSearchSession.disconnect(); } catch { /* ignore */ }
 			this.basicSearchSession = null;
@@ -515,10 +516,7 @@ export class SearchPanelController {
 	async handleSearch(): Promise<void> {
 		if (this.isSearching) {
 			// Cancel in-progress search
-			if (this.searchAbortController) {
-				this.searchAbortController.abort();
-				this.searchAbortController = null;
-			}
+			this.stopRunningSearch();
 			const session = this.searchMode === 'basic' ? this.basicSearchSession : this.searchSession;
 			if (session) {
 				try { await session.abort(); } catch { /* ignore */ }
@@ -527,8 +525,6 @@ export class SearchPanelController {
 				try { await this.searchSession.disconnect(); } catch { /* ignore */ }
 				this.searchSession = null;
 			}
-			this.isSearching = false;
-			this.updateSearchButton();
 			return;
 		}
 
@@ -541,7 +537,8 @@ export class SearchPanelController {
 		}
 
 		this.isSearching = true;
-		this.searchAbortController = new AbortController();
+		const abort = new AbortController();
+		this.searchAbortController = abort;
 		this.updateSearchButton();
 		this.searchResultsEl.empty();
 		const loadingEl = this.searchResultsEl.createDiv({cls: 'synapse-search-loading'});
@@ -550,23 +547,35 @@ export class SearchPanelController {
 
 		try {
 			if (this.searchMode === 'basic') {
-				await this.handleBasicSearch(query);
+				await this.handleBasicSearch(query, abort);
 			} else {
-				await this.handleAdvancedSearch(query);
+				await this.handleAdvancedSearch(query, abort);
 			}
 		} catch (e) {
-			if (this.isSearching) {
+			if (!abort.signal.aborted) {
 				this.searchResultsEl.empty();
 				this.searchResultsEl.createDiv({cls: 'synapse-search-empty', text: `Search failed: ${String(e)}`});
 			}
 		} finally {
-			this.isSearching = false;
-			this.searchAbortController = null;
-			this.updateSearchButton();
+			// A cancelled run can settle after a newer one has started.
+			if (this.searchAbortController === abort) {
+				this.isSearching = false;
+				this.searchAbortController = null;
+				this.updateSearchButton();
+			}
 		}
 	}
 
-	private async handleBasicSearch(query: string): Promise<void> {
+	/** Abort the running search and drop its loading indicator. */
+	private stopRunningSearch(): void {
+		this.searchAbortController?.abort();
+		this.searchAbortController = null;
+		this.isSearching = false;
+		this.searchResultsEl.empty();
+		this.updateSearchButton();
+	}
+
+	private async handleBasicSearch(query: string, abort: AbortController): Promise<void> {
 		const agent = this.resolveSearchAgent();
 		const searchPrompt = buildSearchPrompt(query, this.view.app.vault.configDir, agent === SEARCH_AGENT_NAME);
 
@@ -588,12 +597,13 @@ export class SearchPanelController {
 			timeoutMs,
 			app: this.view.app,
 			canUseTool: autoApproveReadOnlyTools,
-			...(this.searchAbortController ? {abortController: this.searchAbortController} : {}),
+			abortController: abort,
 		});
+		if (abort.signal.aborted) return;
 		this.renderSearchResults(content || '', query);
 	}
 
-	private async handleAdvancedSearch(query: string): Promise<void> {
+	private async handleAdvancedSearch(query: string, abort: AbortController): Promise<void> {
 		const sessionConfig = this.buildSearchSessionConfig();
 		// Current agent moved out of the (session-stable) self-improve hint in
 		// `buildSearchSessionConfig()` — deliver it per-turn in the prompt instead (issue #201).
@@ -610,12 +620,12 @@ export class SearchPanelController {
 			timeoutMs,
 			app: this.view.app,
 			canUseTool: autoApproveReadOnlyTools,
-			...(this.searchAbortController ? {abortController: this.searchAbortController} : {}),
+			abortController: abort,
 		});
 
 		// Name the session (skip if the query never got an id, e.g. aborted)
 		if (!sessionId) {
-			this.renderSearchResults(content || '', query);
+			if (!abort.signal.aborted) this.renderSearchResults(content || '', query);
 			return;
 		}
 		const agentLabel = this.searchAgent || 'Search';
@@ -634,7 +644,7 @@ export class SearchPanelController {
 		}
 		this.view.view.sidebar.renderSessionList();
 
-		this.renderSearchResults(content || '', query);
+		if (!abort.signal.aborted) this.renderSearchResults(content || '', query);
 	}
 
 	renderSearchResults(content: string, query?: string): void {
@@ -672,7 +682,7 @@ export class SearchPanelController {
 			setIcon(fileIcon, 'file-text');
 			const filePath = (result.file || result.path || '').replace(/^\/+/, '');
 			const fileName = filePath.split('/').pop() || filePath || 'Unknown';
-			const fileLink = fileRow.createSpan({cls: 'synapse-search-result-name', text: fileName});
+			const fileLink = fileRow.createEl('button', {cls: 'synapse-search-result-name', text: fileName, attr: {type: 'button'}});
 
 			fileLink.addEventListener('click', () => {
 				if (!filePath) return;

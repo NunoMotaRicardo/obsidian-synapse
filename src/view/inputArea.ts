@@ -175,9 +175,10 @@ export class InputAreaController {
 		});
 
 		// Ctrl+Enter or Enter (without Shift) to send
-		// Register on window in capture phase — earliest interception before Obsidian's hotkey system
+		// Register on window in capture phase — earliest interception before Obsidian's hotkey system.
+		// It must be the composer's own window: a popout's keys never reach the main one.
 		const keyHandler = (e: KeyboardEvent) => {
-			if (document.activeElement !== this.inputEl) return;
+			if (this.inputEl.doc.activeElement !== this.inputEl) return;
 
 			// Slash-command popup gets first crack at navigation keys while open.
 			if (this.handleInputKeydownForSkillPopup(e)) return;
@@ -189,8 +190,17 @@ export class InputAreaController {
 				void this.view.view.handleSend();
 			}
 		};
-		window.addEventListener('keydown', keyHandler, true);
-		this.view.view.register(() => window.removeEventListener('keydown', keyHandler, true));
+		let keyWindow = this.inputEl.win;
+		keyWindow.addEventListener('keydown', keyHandler, true);
+		const stopWatchingWindow = this.inputEl.onWindowMigrated(win => {
+			keyWindow.removeEventListener('keydown', keyHandler, true);
+			keyWindow = win;
+			keyWindow.addEventListener('keydown', keyHandler, true);
+		});
+		this.view.view.register(() => {
+			stopWatchingWindow();
+			keyWindow.removeEventListener('keydown', keyHandler, true);
+		});
 
 		// Paste handler for images
 		this.inputEl.addEventListener('paste', (e: ClipboardEvent) => {
@@ -239,7 +249,7 @@ export class InputAreaController {
 		input.type = 'file';
 		input.multiple = true;
 		input.classList.add('synapse-file-input-hidden');
-		document.body.appendChild(input);
+		this.attachBtn?.doc.body.appendChild(input);
 
 		input.addEventListener('change', () => {
 			if (!input.files) { input.remove(); return; }
@@ -372,7 +382,7 @@ export class InputAreaController {
 			const ic = tag.createSpan({cls: 'synapse-attachment-icon'});
 			setIcon(ic, typeIcon);
 			tag.createSpan({text: att.name, cls: 'synapse-attachment-name'});
-			const removeBtn = tag.createSpan({cls: 'synapse-attachment-remove'});
+			const removeBtn = tag.createEl('button', {cls: 'synapse-attachment-remove', attr: {type: 'button', 'aria-label': `Remove ${att.name}`}});
 			setIcon(removeBtn, 'x');
 			const idx = i;
 			removeBtn.addEventListener('click', () => {
@@ -416,7 +426,7 @@ export class InputAreaController {
 			menu.showAtMouseEvent(e);
 		});
 
-		const removeBtn = this.scopeBar.createSpan({cls: 'synapse-attachment-remove synapse-scope-remove'});
+		const removeBtn = this.scopeBar.createEl('button', {cls: 'synapse-attachment-remove synapse-scope-remove', attr: {type: 'button', 'aria-label': 'Remove scope'}});
 		setIcon(removeBtn, 'x');
 		removeBtn.addEventListener('click', () => {
 			this.view.view.scopePaths = [];
@@ -479,18 +489,15 @@ export class InputAreaController {
 
 	private pollSelection(): void {
 		// Try to get the active MarkdownView. If focus is in our chat view,
-		// fall back to iterating workspace leaves to find the most recent editor.
+		// fall back to the most recently used editor.
+		const {containerEl} = this.view.view;
 		let mdView = this.view.app.workspace.getActiveViewOfType(MarkdownView);
 		let editorIsActive = !!mdView;
 
-		if (!mdView && this.view.view.containerEl.contains(document.activeElement)) {
-			// Focus is in our chat — find the last MarkdownView leaf to read cursor from
+		if (!mdView && containerEl.contains(containerEl.doc.activeElement)) {
+			// Focus is in our chat — read the cursor from the editor the user was last in
 			this.editorHadFocus = false;
-			this.view.app.workspace.iterateAllLeaves(leaf => {
-				if (!mdView && leaf.view instanceof MarkdownView) {
-					mdView = leaf.view;
-				}
-			});
+			mdView = this.findLastMarkdownView();
 			editorIsActive = false;
 		}
 
@@ -505,7 +512,7 @@ export class InputAreaController {
 			return;
 		}
 
-		const editorFocused = editorIsActive && mdView.containerEl.contains(document.activeElement);
+		const editorFocused = editorIsActive && mdView.containerEl.contains(mdView.containerEl.doc.activeElement);
 		const editor = mdView.editor;
 		const from = editor.getCursor('from');
 		const to = editor.getCursor('to');
@@ -570,6 +577,18 @@ export class InputAreaController {
 		this.updateStateLine();
 	}
 
+	private findLastMarkdownView(): MarkdownView | null {
+		// Without a root argument this covers the main area and popout windows, not sidebars.
+		const recent = this.view.app.workspace.getMostRecentLeaf()?.view;
+		if (recent instanceof MarkdownView) return recent;
+		// The most recent leaf is not an editor (the chat itself can sit in the main area).
+		let found: MarkdownView | null = null;
+		this.view.app.workspace.iterateAllLeaves(leaf => {
+			if (!found && leaf.view instanceof MarkdownView) found = leaf.view;
+		});
+		return found;
+	}
+
 	private renderActiveNoteBar(): void {
 		this.activeNoteBar.empty();
 
@@ -584,7 +603,7 @@ export class InputAreaController {
 				? `${sel.fileName}:${sel.startLine}`
 				: `${sel.fileName}:${sel.startLine}-${sel.endLine}`;
 			tag.createSpan({text: displayName, cls: 'synapse-attachment-name'});
-			const removeBtn = tag.createSpan({cls: 'synapse-attachment-remove'});
+			const removeBtn = tag.createEl('button', {cls: 'synapse-attachment-remove', attr: {type: 'button', 'aria-label': 'Remove selection'}});
 			setIcon(removeBtn, 'x');
 			removeBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
