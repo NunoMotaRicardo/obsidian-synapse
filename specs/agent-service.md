@@ -433,7 +433,8 @@ mapping for error results.
 **Cost limit.** The SDK only reports `total_cost_usd` on the terminal `result` message, so the
 plugin cannot cancel on cost itself. Instead `Session.send({maxBudgetUsd})` passes a positive
 value as `Options.maxBudgetUsd` for that call, and the CLI stops the run (it can overshoot by the
-step in progress). The turn and token thresholds (`chat-view.md`) stay plugin-side, fed by
+step in progress). Queries routed to the local endpoint never carry it, and report `costUnknown`: the
+CLI's dollar figure for them is not what they cost. The turn and token thresholds (`chat-view.md`) stay plugin-side, fed by
 `assistant.turn_start` and `assistant.usage`.
 
 A result of subtype `error_max_budget_usd` or `error_max_turns` dispatches `session.error` with
