@@ -968,7 +968,7 @@ describe('TelegramBotService edited messages', () => {
 		const h = makeHarness();
 		await connectBot(h);
 		const edited = {update_id: nextUpdateId++, edited_message: userMessage({text: 'edited old text'})};
-		h.fake.pushUpdates([edited as TelegramUpdate]);
+		h.fake.pushUpdates([edited]);
 		await flush();
 		expect(h.inlineChatCalls).toHaveLength(0);
 		expect(h.sentMessages).toHaveLength(0);

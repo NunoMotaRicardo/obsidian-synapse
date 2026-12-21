@@ -433,6 +433,8 @@ export class TelegramBotService {
 			}
 
 		} catch (e) {
+			// Retrying the error reply must not keep other chats waiting.
+			release();
 			if (cancelled.aborted) return;
 			console.error('Synapse Telegram: message handling error', e);
 			// If session is broken, clear it so next message creates a fresh one
