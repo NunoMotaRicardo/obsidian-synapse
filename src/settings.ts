@@ -733,7 +733,7 @@ export class SynapseSettingTab extends PluginSettingTab {
 
 		new Setting(panel)
 			.setName('Dollar budget (USD)')
-			.setDesc('Stop a chat run once its cost reaches this amount. The step in progress completes, so a run can go slightly over. 0 = off (no limit).')
+			.setDesc('Stop a chat run once its cost reaches this amount. The step in progress completes, so a run can go slightly over. Local models are not affected. 0 = off (no limit).')
 			.addText(text => {
 				text.inputEl.type = 'number';
 				text.inputEl.min = '0';

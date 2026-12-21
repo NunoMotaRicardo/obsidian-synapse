@@ -812,7 +812,8 @@ export class Session {
 					// next result diffs against the right baseline.
 					const version = this.service.cachedCliVersion;
 					const runCostUsd = computeRunCostDelta(total, this.lastCumulativeCostUsd, version);
-					const costUnknown = !isRunCostKnown(run.resumed, this.lastCumulativeCostUsd, version);
+					const isLocal = !!this.config.model && this.service.isLocalModel(this.config.model);
+					const costUnknown = isLocal || !isRunCostKnown(run.resumed, this.lastCumulativeCostUsd, version);
 					this.lastCumulativeCostUsd = total;
 					this.dispatch('assistant.run_result', {
 						totalCostUsd: runCostUsd,
