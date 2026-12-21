@@ -406,6 +406,8 @@ export class SessionSidebarController {
 		item.addEventListener('click', opts.onClick);
 		item.addEventListener('contextmenu', opts.onContextMenu);
 		item.addEventListener('keydown', (ke: KeyboardEvent) => {
+			// Keys pressed on the row's own Rename/Delete buttons belong to those buttons.
+			if (ke.target !== item) return;
 			if (ke.key === 'Enter' || ke.key === ' ') {
 				ke.preventDefault();
 				opts.onClick();
@@ -949,7 +951,7 @@ export class SessionSidebarController {
 		menu.addItem(item => item
 			.setTitle('Delete')
 			.setIcon('trash-2')
-			.onClick(() => void this.deleteSessionById(sessionId)));
+			.onClick(() => this.confirmDeleteSession(sessionId)));
 
 		menu.showAtMouseEvent(e);
 	}
