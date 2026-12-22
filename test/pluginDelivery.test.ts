@@ -59,3 +59,20 @@ describe('AgentService#routeQueryOptions — pluginDelivery gate', () => {
 		expect(route(service, {plugins: []}).pluginDelivery).toBeUndefined();
 	});
 });
+
+describe('AgentService#routeQueryOptions — settingsDelivery gate', () => {
+	const settings = {permissions: {deny: ['Write']}};
+
+	it.each([
+		['2.1.326', 'argv'],
+		['2.1.327', 'initialize'],
+		['2.1.354', 'initialize'],
+		[undefined, 'argv'],
+	])('CLI %s gets the settings by %s', (version, delivery) => {
+		expect(route(makeServiceWithCliVersion(version), {settings}).settingsDelivery).toBe(delivery);
+	});
+
+	it('is left out of a query without settings', () => {
+		expect(route(makeServiceWithCliVersion('2.1.354'), {})).not.toHaveProperty('settingsDelivery');
+	});
+});

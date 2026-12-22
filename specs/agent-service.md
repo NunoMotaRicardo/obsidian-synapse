@@ -133,6 +133,12 @@ an already-`async` callback and making `createQuery()` itself `async` would ripp
 caller's control flow for no benefit, given `ensureConnected()` is already awaited before any
 `Session` is constructed (`createSession()`) or any one-shot `chat()`/`inlineChat()` query runs.
 
+**Settings delivery.** Inline `settings` (the plugin-folder `settings.json` layer) can hold
+credentials in `env`, and on the command line other users of the machine can read them. When a query
+carries `settings`, `routeQueryOptions()` sets `settingsDelivery: 'initialize'` (stdin) on a CLI known
+to be **2.1.327 or newer**. Otherwise, including an unknown version, it sets `'argv'` explicitly: an
+older CLI exits at startup on `'initialize'`, which a future SDK release makes the default.
+
 **Plugin load diagnostics (issue #269 AC-3).** `pluginDelivery: 'initialize'` moves plugin loading
 off the command line, but a plugin the CLI silently fails to load under that mode would otherwise
 show up to the user only as missing skills/agents with no error and no clue why. `createQuery()` —
