@@ -189,6 +189,9 @@ const BULK_SUMMARIZE_ITEM_TIMEOUT_MS = 5 * 60_000;
  */
 const PLUGIN_DELIVERY_INITIALIZE_CLI_VERSION = '2.1.261';
 
+/** Same, for `settingsDelivery: 'initialize'`. */
+const SETTINGS_DELIVERY_INITIALIZE_CLI_VERSION = '2.1.327';
+
 /**
  * Cap on how long `ensureConnected()`'s first call will wait for the fire-and-forget CLI version
  * check before giving up on it (issue #266 follow-up). Bounds the one-time latency this adds to
@@ -1251,6 +1254,14 @@ export class AgentService {
 		const vaultSettings = app ? this.loadVaultSettings(app) : undefined;
 		if (vaultSettings) {
 			opts.settings = mergeVaultSettingsLayer(vaultSettings, opts.settings);
+		}
+		// Over stdin, other users of the machine cannot read the settings from the process list.
+		// `'argv'` is set explicitly because the SDK default will change, and an older CLI exits at
+		// startup when given `'initialize'`.
+		if (opts.settings && !opts.settingsDelivery) {
+			opts.settingsDelivery = isCliVersionAtLeast(this.cachedCliVersion, SETTINGS_DELIVERY_INITIALIZE_CLI_VERSION)
+				? 'initialize'
+				: 'argv';
 		}
 		// Send plugins over stdin (`--await-initialize`) instead of one `--plugin-dir` argv flag
 		// per plugin (issue #265) — avoids Windows' 32,767-character command-line limit once a
