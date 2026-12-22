@@ -85,7 +85,7 @@ review:
   documentation_standard: lean
   bots: []
   auto_merge:
-    enabled: false                  # the owner approves and merges every PR
+    enabled: true                   # still waits for the owner's approval
     merge_method: squash
     escalate_labels:
       - security
