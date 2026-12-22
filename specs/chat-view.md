@@ -306,8 +306,8 @@ and built in `buildUI()` via `controller.build(parent)`.
     (agent/model/reasoning/tools) still marks `configDirty` and lets `ensureSession()` rebuild
     the `Session` — that part is unchanged, and deliberately so (see `agent-service.md`'s
     "Carrying a conversation across a rebuilt Session" for why there's no live query to mutate
-    instead). `ensureSession()` reads the outgoing `Session`'s `sessionId` before tearing it
-    down and seeds the rebuilt `SessionConfig` with it (`buildSessionConfig({..., resume})`),
+    instead). `ensureSession()` reads the outgoing `Session`'s `resumeSessionId` (its own id, or
+    the one it was seeded with and has not used yet) before tearing it down and seeds the rebuilt `SessionConfig` with it (`buildSessionConfig({..., resume})`),
     so the new `Session`'s first `send()` still resumes the prior conversation even though the
     `Session` object itself is new.
   To anchor path resolution, the session is configured with standard system instructions containing
@@ -372,10 +372,13 @@ and built in `buildUI()` via `controller.build(parent)`.
   - `settings.toolApproval === 'allow'` (auto-allow) returns `{behavior: 'allow', updatedInput:
     input}` with **no** `updatedPermissions` at all — every call is allowed anyway, so echoing the
     CLI's suggested permission updates back would only persist rules that buy nothing.
-  - Otherwise, `ToolApprovalModal` opens; its **Allow** button passes the CLI's `suggestions`
-    through `sessionScopePermissions()` (`agentService.ts`) before including them as
-    `updatedPermissions`, forcing every update's `destination` to `'session'` regardless of what
-    the CLI suggested (directory-shaped grants, e.g. an out-of-vault folder attachment, come back
+  - Otherwise, `ToolApprovalModal` opens. Its **Allow** button forwards as `updatedPermissions`
+    only what the modal lists as granted: the CLI's `addRules`/`'allow'` suggestions. `setMode`,
+    `addDirectories` and every other update type are dropped, so one click never switches the
+    permission mode or widens the directories unseen. With no such rule, `updatedPermissions` is
+    omitted and only the call in front of the user is approved. The forwarded rules go through
+    `sessionScopePermissions()` (`agentService.ts`), forcing every update's `destination` to
+    `'session'` regardless of what the CLI suggested (directory-shaped grants, e.g. an out-of-vault folder attachment, come back
     suggesting `'localSettings'`, which the SDK would otherwise write to `<cwd>/.claude/settings.local.json`
     inside the vault — including drive-wide grants like `Read(//d//**)`). Session scope still keeps
     the approval in effect for the rest of that conversation (no re-prompt loop for the same path)
@@ -383,7 +386,8 @@ and built in `buildUI()` via `controller.build(parent)`.
     helper.
 - **Deliberate permanent grants via Always allow.** `ToolApprovalModal` offers a third
   action, **Always allow**, alongside **Allow** and **Deny**:
-  - **Allow** — conversation-scoped, writes nothing.
+  - **Allow** — conversation-scoped, writes nothing. When rules are suggested, the modal lists
+    them and says **Allow** grants them for the current conversation.
   - **Always allow** returns the same `{behavior: 'allow', ...}` `PermissionResult` as **Allow**
     (so the current conversation is granted immediately) but the modal additionally resolves a
     `persistRules: string[]` alongside it — the rule string(s) (`permissionRuleToString()`'s
@@ -399,6 +403,10 @@ and built in `buildUI()` via `controller.build(parent)`.
     not revoke the in-memory grant already returned to the SDK for the current conversation.
   - There is no in-app UI to remove a persisted grant — `wiki/Customization.md` documents
     editing the plugin folder's `settings.json` `permissions.allow` list directly.
+- **Cancelled and background asks.** The handler passes `options.signal` to the modal. On abort
+  the modal closes with a deny (it does not open if already aborted), and nothing is granted or
+  persisted from an ask whose signal has aborted, whatever was clicked. When the asking
+  conversation is not the one on screen, the modal says so and names it.
 - **Risk hints suppress Always allow and default-approve (issue #268).** SDK 0.3.268 attaches two
   hints to `canUseTool`'s options for asks the CLI itself flags as unsafe to hand a blanket rule
   or a careless keystroke — `defaultToNo` and `suppressAlwaysAllowRule` (e.g. a dangerous-`rm`
@@ -422,22 +430,22 @@ and built in `buildUI()` via `controller.build(parent)`.
   `agent-service.md`'s "In-memory tool-approval grants" for the
   `extractAllowRuleStrings()`/`buildInMemoryPermissionSettings()`/`Session.applyToolGrants()`
   mechanism. Nothing is written to disk; the set lives only in memory.
-  - `buildSessionConfig()`'s `permissionHandler`, on an `'allow'` result with `addRules`/`'allow'`
-    suggestions, adds the extracted rule strings to `sessionToolGrants` and immediately calls
-    `this.currentSession?.applyToolGrants(...)` so the *next* `send()` on the same, un-rebuilt
-    `Session` object already carries the grant — a session that only picked it up on the next
-    `configDirty` rebuild would still re-prompt for every turn in between.
+  - Each conversation has its own `Set` object. `buildSessionConfig()` captures it, so the
+    handler acts for the conversation that asked, not the one in front when the user clicks. On an
+    `'allow'` result with `addRules`/`'allow'` suggestions it adds the rule strings to that set and
+    calls `applyToolGrants(...)` on that conversation's latest `Session` (recorded by
+    `registerSessionEvents()`), so the *next* `send()` on the same, un-rebuilt `Session` already
+    carries the grant — a session that only picked it up on the next `configDirty` rebuild would
+    still re-prompt for every turn in between.
   - `buildSessionConfig()` also seeds a freshly (re)built `Session`'s initial `settings` from
     whatever `sessionToolGrants` already holds, the same way `resume` carries the conversation's
     session id across a rebuild — so a rebuild triggered by e.g. a model change never drops an
     already-approved grant.
-  - **Cleared only in `newConversation()`** — a genuinely new conversation starts with no known
-    grants. It is *not* cleared on a `configDirty` rebuild or on the background-session
-    round-trip: `BackgroundSession` (`src/view/backgroundSession.ts`) owns its own
-    `sessionToolGrants` copy, and `selectSession()` (`sessionSidebar.ts`)
-    resets the view's set to empty before either restoring that copy (same conversation, still
-    alive in the background) or cold-loading a persisted session from disk (a different
-    conversation this view instance has no in-memory grant history for).
+  - **A new conversation gets a new set.** `newConversation()` assigns one rather than clearing
+    the old, which a background conversation may still hold. The set survives a `configDirty`
+    rebuild and moves to `BackgroundSession` and back as the same object; `selectSession()`
+    (`sessionSidebar.ts`) assigns an empty one before either restoring a background conversation's
+    set or cold-loading one this view has no grants for.
   - The settings layer (plugin folder's `settings.json`) is merged *underneath* whatever
     `sessionToolGrants` produces here, inside `AgentService.routeQueryOptions()` — not a second
     merge point in the view layer. A vault-level `permissions.deny` rule still applies even after
@@ -540,6 +548,25 @@ and built in `buildUI()` via `controller.build(parent)`.
   empty (aborted queries), and `onOpen()` deletes any legacy `''`-keyed entry left by older
   builds.
 
+## Switching conversations or stopping while a turn is starting
+
+The conversation's grant set object (see "In-memory tool-approval grants") also identifies the
+conversation to code that resumes after an `await`.
+
+- **The prompt stays with its conversation.** `handleSend()` reads the composer state it needs
+  before its first slow step and sends on the `Session` it got from `ensureSession()`. If the user
+  moved on before that `Session` existed, or it was disconnected by leaving, nothing is sent: the
+  text returns to an empty composer with a notice. If the conversation merely moved to the
+  background, the prompt is still sent there.
+- **Failures stay with their conversation.** When a send fails and its conversation is no longer
+  in front, there is no chat message and no retry (a background session records its own errors).
+- **`ensureSession()`** returns `null` and adopts nothing if the user moved on while it was
+  building. One build runs per conversation at a time, so a resend during a rebuild still resumes
+  the history. Each build buffers only its own session's early events.
+- **No id yet.** A session without an id cannot be kept in the background, so **New
+  conversation** and opening another conversation unsubscribe and disconnect it.
+- **Stop** also cancels a send that has not reached the CLI (session setup, attachment writing).
+
 ## Background-session state ownership
 
 `BackgroundSession` (`src/view/backgroundSession.ts`) is a chat session kept running while the
@@ -578,7 +605,8 @@ physically moved live DOM nodes out of the chat container and back in).
   streaming. Eviction of the oldest idle background session (`MAX_BACKGROUND_SESSIONS = 8`)
   calls `evicted.detach()` instead of iterating a raw `unsubscribers` array.
 - **`restoreFromBackground()` reconstructs the DOM by re-rendering from state, always** — it no
-  longer branches on a saved DOM fragment. Finalized history renders via
+  longer branches on a saved DOM fragment. It clears the view's reasoning and task-plan state
+  before copying the background one in, since clearing afterwards would erase it. Finalized history renders via
   `renderer.renderMessageBubble()` for each message (the same path a cold, SDK-transcript
   restore already used). If the session is still streaming, it then calls
   `renderer.addAssistantPlaceholder()` for a fresh placeholder and populates it from
