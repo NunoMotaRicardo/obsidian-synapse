@@ -32,9 +32,8 @@ whole note: for edits the selection is wrapped in `<<<SELECTION_START>>>`/`<<<SE
 markers and it returns only the replacement text; for inserts the cursor is marked `<<<CURSOR>>>`
 and it returns only the text to insert. The result is applied directly (no preview; Ctrl+Z
 undoes), with the selection's leading/trailing whitespace preserved on edits and the result trimmed
-on inserts. The range and note text are captured when the modal opens; if the note changed while
-the model ran (for edits: the original text is no longer at that range), nothing is applied and the
-result is copied to the clipboard with a Notice. A persistent Notice ("editing…"/"inserting…")
+on inserts. The range and note text are captured when the modal opens; the result is applied only
+through the late-result guard below (for inserts the whole note must also be unchanged). A persistent Notice ("editing…"/"inserting…")
 shows while running. The command palette entry `edit-or-insert` ("Edit or insert with Synapse")
 opens the same modal.
 File/folder explorer menu: notes get a flat **Chat with Claude Synapse** item; folders
@@ -46,9 +45,20 @@ an additional **Claude Synapse** submenu (alongside the flat Edit/Insert item) s
 **Extract text below**, **Convert to mermaid below**, and **Ask about image** (a modal for a
 free-form question whose response is inserted below the embed). These reuse the same module-level
 functions as the file-explorer image menu (`extractImageContent()`, `convertToMermaidBelow()`),
-so there is no duplication. The image embed is detected via regex matching for common image
+so there is no duplication.
+
+**Late-result guard.** Edit/insert and every image action that writes into a note share one check,
+made just before dispatching: the editor still shows the same file, its DOM is still connected, and
+the captured range (the selection, or the image embed) still holds the same text. Otherwise the note
+is left alone and the result is copied to the clipboard with a Notice. Image actions started from the
+editor menu capture the embed at right-click time; explorer actions capture it from the active note
+when the request starts.
+
+The image embed is detected via regex matching for common image
 extensions in both wikilink and standard markdown syntaxes, then resolved through
 `app.metadataCache.getFirstLinkpathDest()` (and validated against `IMAGE_EXTENSIONS`).
+Explorer actions search the active note for the embed by path or file name (with extension) only,
+never by bare basename, which would match a transclusion of a same-named note.
 
 - Quick actions route through handler agents via `AgentService.inlineChat()`, naming their call
   shape with the `profile:` option (issue #230 — `INLINE_CHAT_PROFILES` in `agentService.ts`;
@@ -81,5 +91,5 @@ extensions in both wikilink and standard markdown syntaxes, then resolved throug
   vision/image profile — convert-to-mermaid deliberately runs with the default toolset so it can
   use the vault's mermaid skill (see above).
 - Edit/insert, new note/canvas and folder summary apply their result immediately on response —
-  editor dispatch or `vault.create` — with no separate accept step. Edit/insert only dispatch when
-  the captured range is still valid; otherwise the result goes to the clipboard.
+  editor dispatch or `vault.create` — with no separate accept step. Editor dispatches go through
+  the late-result guard; a result that no longer has a safe target goes to the clipboard.

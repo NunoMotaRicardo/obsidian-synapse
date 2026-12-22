@@ -57,6 +57,17 @@ and built in `buildUI()` via `controller.build(parent)`.
 
 ## Behavior contracts
 
+- **Keyboard reachability.** Clickable controls are real `<button>` elements: the Chat/Search
+  masthead tabs, the Debug toggle (`aria-pressed`), search result names, the working-directory
+  picker's expand/collapse toggles (`aria-expanded`, focus kept across the tree rebuild) and folder
+  rows, and the chip remove "x". `styles.css` resets Obsidian's button styling so they look like
+  text or rows, with a visible focus outline.
+
+- **Popout windows.** The view can be moved into another window, so DOM listeners, focus checks,
+  floating elements and drag state use the document and window of the element involved
+  (`el.doc` / `el.win`, resolved at event time), never the globals. The composer's Enter/skill-popup
+  key listener sits on the window, so it is re-registered through `onWindowMigrated`.
+
 - **Session event wiring is compiler-checked:** `registerSessionEvents()`
   (`synapseView.ts`) and `BackgroundSession.attach()` (`src/view/backgroundSession.ts`) both register against
   `AgentService`'s `SessionEvents` map — an unknown event name or a handler expecting the wrong
@@ -247,7 +258,8 @@ and built in `buildUI()` via `controller.build(parent)`.
     and **Remove note from context**. While they differ, the state-line note gets
     `.is-detached` (dotted underline) and its tooltip names both notes. The live editor
     selection still replaces the note for the turn it's sent with — selecting text is itself a
-    user action.
+    user action. While the chat has focus, the selection is read from the most recently used
+    editor (main area or popout window), not from whichever Markdown view comes first.
   - **Persistence:** every user change, and `session.init` (the first moment a new
     conversation has an id), calls `saveConversationContext()`, which writes
     `{workingDir, notePath, scopePaths, disabledSources?, model?, agent?}` to `settings.sessionContexts[sessionId]` via
@@ -911,7 +923,7 @@ The session sidebar adopts the prototype's starter list pattern (clean unlined c
 - **Active session accent:** Marked exclusively by a 2px solid interactive accent left border (`border-left: 2px solid var(--interactive-accent);`) and accent title color, retaining a transparent background rather than a filled pill or card background.
 - **Section headings (`.synapse-sidebar-heading`):** Follow the uppercase letterspaced label primitive (10px, font-weight 500, letter-spacing 0.14em, faint text) with a trailing hairline rule filling the remaining width via `::after`. Renders a "Background" section when active background sessions exist alongside a "Sessions" section.
 - **Underline-on-hover affordances:** Header icon controls (new, filter, sort, refresh, bulk delete) and inline row action buttons (rename, delete) use transparent backgrounds with the underline-on-hover border transition (`border-bottom-color: var(--interactive-accent)`), eliminating filled buttons.
-- **Keyboard accessibility:** Session items are fully keyboard-navigable (`tabindex="0"`, `role="button"`). Pressing `Enter` or `Space` selects and restores the session, `F2` triggers session rename, and `Delete` confirms session deletion.
+- **Keyboard accessibility:** Session items are fully keyboard-navigable (`tabindex="0"`, `role="button"`). Pressing `Enter` or `Space` selects and restores the session, `F2` triggers session rename, and `Delete` confirms session deletion. These keys act only when the row itself has focus, so Enter on its Rename/Delete buttons presses that button. Every single-session delete path, the context menu included, asks for confirmation first.
 - **Sorting:** the sort menu offers Modified date / Created date / Name. The `created` case
   sorts by `createdAt ?? lastModified` descending (audit §6, issue #236 — previously a
   byte-identical copy of the `modified` sort). `SessionMetadata` (the SDK's `SDKSessionInfo`)
@@ -927,6 +939,8 @@ Both modes run a fresh `inlineChat()` per search, with no `resume` option. Basic
 options, and 20 read-only turns. Advanced mode uses the toolbar model/agent/skills, the local
 plugin, configured approval mode, and 40 read-only turns. Both pass
 `autoApproveReadOnlyTools`, the vault handle, adaptive timeout, and the search abort controller.
+Cancelling (or closing the view, via `disconnect()`) aborts the run, clears the loading
+indicator, and discards whatever the aborted run returns later.
 Advanced results are named and added to the session sidebar for later chat restoration; the
 next search does not resume that conversation. The legacy `searchSession` and
 `basicSearchSession` fields are not populated by either search path.
