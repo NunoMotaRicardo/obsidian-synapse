@@ -130,6 +130,18 @@ describe('run capture', () => {
 		expect(entries[0]).not.toHaveProperty('costUsd');
 	});
 
+	it('leaves out token counts a cut-short run reports as zero', async () => {
+		sdk.messages = [init, result({
+			subtype: 'error_max_budget_usd', is_error: true,
+			usage: {input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0},
+		})];
+		await drain(service.createQuery({prompt: 'p', queryOptions: {}}));
+
+		expect(entries[0]).toMatchObject({status: 'max_budget', costUsd: 0.5});
+		expect(entries[0]).not.toHaveProperty('inputTokens');
+		expect(entries[0]).not.toHaveProperty('cacheReadTokens');
+	});
+
 	it('records nothing when the CLI never answered', async () => {
 		sdk.messages = [];
 		sdk.error = new Error('spawn failed');

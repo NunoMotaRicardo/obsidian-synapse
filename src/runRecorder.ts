@@ -56,7 +56,8 @@ function toEntry(result: ResultMessage | undefined, status: RunStatus, sessionId
 		if (!context.unpriced) entry.sessionTotalUsd = total;
 	}
 	const usage = result.usage;
-	if (usage) {
+	// A run cut short reports zeroes although it used tokens.
+	if (usage && !(result.is_error && !usage.input_tokens && !usage.output_tokens)) {
 		entry.inputTokens = usage.input_tokens;
 		entry.outputTokens = usage.output_tokens;
 		entry.cacheReadTokens = usage.cache_read_input_tokens;
