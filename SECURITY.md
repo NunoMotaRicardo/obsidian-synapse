@@ -18,7 +18,7 @@ The Claude Agent SDK starts the separately installed `claude` CLI as a local sub
 
 ### Tool approval and unattended execution
 
-Tool approval defaults to **Ask**. **Allow** or a bypass/plan mode removes some or all approval prompts for the applicable desktop feature. The optional Telegram runner intentionally uses bypass permissions: every allowed Telegram user can cause agent reads, writes, command/tool calls, and MCP actions against the vault without someone at the keyboard. Telegram downloads persist under `_synapse/bot-attachments`, may sync with the vault, and are not automatically deleted. Keep the numeric allowlist short and treat its members as trusted operators.
+Tool approval defaults to **Ask**. **Allow** or a bypass/plan mode removes some or all approval prompts for the applicable desktop feature. The optional Telegram runner intentionally uses bypass permissions: every allowed Telegram user can cause agent reads, writes, command/tool calls, and MCP actions against the vault without someone at the keyboard. Telegram downloads persist under `_synapse/bot-attachments`, may sync with the vault, and are not automatically deleted. Keep the numeric allowlist short and treat its members as trusted operators. **Disconnect** (or `/stop` for one chat) aborts running work and discards queued messages, though actions a tool has already taken are not undone. An optional spend cap limits the estimated cost of each message.
 
 ### Vault-local MCP configuration
 

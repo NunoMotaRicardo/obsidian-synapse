@@ -20,9 +20,25 @@ Open **Settings → Claude Synapse → Bots**:
 | **Bot token** | The token from BotFather, stored securely outside the plugin's data file |
 | **Allowed users** | Comma-separated Telegram user IDs that may use the bot (required) |
 | **Default agent** | The agent that answers incoming messages |
+| **Spend cap per message** | Maximum estimated cost in USD for answering one message; 0 (the default) means no limit |
 
-Click **Connect**. The bot silently ignores anyone who isn't in **Allowed users**. Send `/new` in
-Telegram to start a fresh session.
+Click **Connect**. The bot silently ignores anyone who isn't in **Allowed users**.
+
+## 3. Chat with it
+
+| Command | What it does |
+|---|---|
+| `/new` | Start a fresh session |
+| `/stop` | Stop the current run and drop waiting messages; the conversation is kept |
+| `/status` | Show whether a run is active, how many messages are waiting, and the model and agent |
+| `/help` | Show help |
+
+- Messages in one chat or topic are answered one at a time. At most two chats are worked on at once;
+  others wait their turn.
+- Editing a message you already sent does nothing. Send a new message instead.
+- Telegram bots can only download files up to 20 MB. If a file can't be downloaded, the bot says which.
+- If a reply stops because it reached the spend cap or the turn limit, send a follow-up to continue.
+- **Disconnect** stops current work and discards waiting messages.
 
 > [!WARNING]
 > Telegram sessions run **unattended**: nobody is at the keyboard to approve a tool call. Only add

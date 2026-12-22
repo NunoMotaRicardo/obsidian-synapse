@@ -7,10 +7,34 @@
   factory defaulting to the real `TelegramApi`; see Testing below). `telegramBot.ts`: bridge.
 - A non-empty comma-separated user-ID allowlist is required before connecting. Sender IDs
   are matched as strings against the trimmed entries; unknown or absent senders are silently ignored.
-- One session per chat/topic; `/new` resets, `/help` explains. Reset and disconnect hard-abort an in-flight SDK query through `abortWithSetTimeoutShim()` so Electron's numeric timer handles cannot trigger the SDK's `.unref()` teardown error.
+- One session per chat/topic. Commands: `/start`, `/help`, `/new` (reset), `/stop` and `/status`. Reset, stop and disconnect hard-abort an in-flight SDK query through `abortWithSetTimeoutShim()` so Electron's numeric timer handles cannot trigger the SDK's `.unref()` teardown error.
+  - `/stop` aborts the chat's run and drops its queued messages but keeps the session. The session id
+    is also taken from the run's `init` message, so a first run stopped early can still be resumed.
+  - `/status` reports whether a run is active, how many messages are queued (including one waiting
+    for a free run slot), and the model and agent.
+- **Cancellation.** Each `connect()` attempt owns an `AbortController`; `disconnect()` aborts it, and a
+  second `connect()` disconnects first, so the newest one wins. A superseded attempt returns without
+  polling or changing status, and a long poll still in flight (`requestUrl` cannot cancel it) is
+  discarded without advancing the offset. Each session holds its own `AbortController`, aborted by
+  `/new`, `/stop` and `disconnect()`; queued tasks capture its signal and check it after every await.
+  Backoff, typing and retry timers are cleared when their signal aborts.
+- **Concurrency.** Messages are serialized per chat/topic, and at most two runs are in progress
+  across all chats (`runSlots.ts`, FIFO). A stopped waiter leaves the line without taking a slot. The
+  limit survives reconnects because a run being torn down still occupies its slot.
+- Only `message` updates are requested and handled. Edited messages are ignored so that correcting
+  old text cannot run it again.
+- **Errors and retries.** `TelegramApi` calls `requestUrl` with `throw: false` and raises
+  `TelegramApiError` (status, description, `retryAfter`) from Telegram's error body. The token is
+  part of every request URL, so transport errors are replaced by copies with it redacted. A 429 is
+  retried up to three times when `retry_after` is at most 60 s; a reply whose target message is gone
+  is resent without the reply id. Failures that still escape are logged.
+- **Limits.** `settings.telegramMaxBudgetUsd` (default 0, meaning none) is passed to `inlineChat()` as
+  `maxBudgetUsd`. An `error_max_budget_usd` or `error_max_turns` result is noted from `onEvent` (the
+  SDK may throw right after it) and answered with a plain explanation instead of the raw error.
 - Attachments (photo/document/audio/video) are downloaded to `_synapse/bot-attachments/` through
   the Vault API (`ensureFolder()` and `createBinary()`), then their absolute paths are inlined into
-  the outgoing prompt text. The Agent SDK's `Options` has no top-level attachments field — a real
+  the outgoing prompt text. A failed download is reported in the chat by file name and noted in the
+  prompt. The Agent SDK's `Options` has no top-level attachments field — a real
   path the model can `Read` itself is the only way the content reaches it, the same mechanism the
   chat view's `buildPrompt()` uses.
 - Uses `featureAgents.telegram` before the legacy `telegramDefaultAgent`, resolves its model
@@ -71,8 +95,9 @@
 No test talks to the network: `connect()`/`getMe`/long-polling/replies/typing/attachments all
 resolve against the recorded fake, `inlineChat` is a mock on the plugin object (no live CLI), and
 the one bonus test exercising the default factory runs the real `TelegramApi` against the mocked
-`requestUrl` transport. The suite covers routing (allowlist enforcement, `/start`, `/help`, `/new`
-commands, no-content drops), per-chat/topic queue serialization, reply splitting at the 4096 limit
+`requestUrl` transport. The suite covers routing (allowlist enforcement, commands, no-content and edited-message
+drops), disconnect/reset/connect races, per-chat/topic queue serialization, the global run cap,
+reply retries and token redaction, run limits, reply splitting at the 4096 limit
 plus the "can't parse" retry-as-plain-text path, typing-loop shutdown, attachment download
 (largest-photo selection, filename sanitization, Vault API binary creation), session resume identity, and
 poll-loop backoff. Time-dependent paths (typing interval, poll backoff) run under fake timers.

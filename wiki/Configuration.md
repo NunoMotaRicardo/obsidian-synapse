@@ -37,7 +37,7 @@ Choose the default agent for the chat panel, inline editor operations, semantic 
 
 ## Bots
 
-Configure and connect a Telegram bot with its identifier, token, allowed user IDs, and default agent. The token is stored securely. Only add trusted users: an allowed Telegram user can invoke unattended agent tool calls against the vault. Setup steps: [Telegram bot](Telegram-Bot.md).
+Configure and connect a Telegram bot with its identifier, token, allowed user IDs, default agent, and optional spend cap per message. The token is stored securely. Only add trusted users: an allowed Telegram user can invoke unattended agent tool calls against the vault. Setup steps: [Telegram bot](Telegram-Bot.md).
 
 ## Suggested reading
 

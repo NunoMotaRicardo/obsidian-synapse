@@ -998,6 +998,8 @@ export class AgentService {
 		canUseTool?: CanUseTool;
 		onElicitation?: OnElicitation;
 		maxTurns?: number;
+		/** Spend cap in USD for this query; omitted or 0 means none. */
+		maxBudgetUsd?: number;
 		permissionMode?: Options['permissionMode'];
 		allowDangerouslySkipPermissions?: boolean;
 		tools?: Options['tools'];
@@ -1032,6 +1034,7 @@ export class AgentService {
 						// Agentic default: enough turns for real tool use (Read/Glob/Grep
 						// loops). The textTransform profile pins maxTurns to 1 instead.
 						maxTurns: options.maxTurns ?? profileDefaults?.maxTurns ?? DEFAULT_AGENTIC_MAX_TURNS,
+						...(options.maxBudgetUsd && options.maxBudgetUsd > 0 ? {maxBudgetUsd: options.maxBudgetUsd} : {}),
 						permissionMode: options.permissionMode ?? profileDefaults?.permissionMode ?? 'default',
 						...(options.allowDangerouslySkipPermissions || profileDefaults?.allowDangerouslySkipPermissions ? {allowDangerouslySkipPermissions: true} : {}),
 						tools: options.tools ?? profileDefaults?.tools,
