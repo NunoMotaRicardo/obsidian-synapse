@@ -593,6 +593,10 @@ export class Session {
 				if (!superseded()) this.dispatch('session.idle', run.cancelled ? {stopped: true} : {});
 			}, {abortController: run.controller, timeoutMs: options.timeoutMs});
 		} catch (e) {
+			if (run.cancelled && !run.limitReached && !superseded()) {
+				// Nothing else tells a listener that did not press Stop that the run is over.
+				this.dispatch('session.idle', {stopped: true});
+			}
 			if (e instanceof Error && e.name === 'AbortError') {
 				// User aborted — this is expected
 				return;
@@ -822,7 +826,8 @@ export class Session {
 						...(limit ? {limit} : {}),
 					});
 				}
-				if (resultMsg.is_error && !superseded) {
+				// The CLI answers an interrupt with an error result: a stop, not a failure.
+				if (resultMsg.is_error && !superseded && (limit || !run.cancelled)) {
 					const raw = (resultMsg as {result?: string}).result;
 					let error = (typeof raw === 'string' && raw) ? raw : `Query failed${subtype ? ` (${subtype})` : ''}.`;
 					if (limit === 'budget') {
