@@ -429,6 +429,7 @@ export {
 	autoApproveReadOnlyTools,
 };
 export type {
+	RunLimit,
 	SessionEvents,
 	SessionEvent,
 	QueryMetadataCache,
@@ -1231,6 +1232,9 @@ export class AgentService {
 		}
 		const isLocalQuery = !!opts.model && this.isLocalModel(opts.model) && this.isLocalAgentEndpointConfigured();
 		if (isLocalQuery) {
+			// The CLI prices a local run as if it were a Claude model, so a budget would stop it for
+			// money nobody spends.
+			delete opts.maxBudgetUsd;
 			// Trim the toolset for local models (see LOCAL_MODEL_TOOLS). Keep `TodoWrite` (one
 			// tool feeds the plan panel) but drop the TaskCreate/Get/Update/List family.
 			if (opts.tools === undefined) opts.tools = [...LOCAL_MODEL_TOOLS];

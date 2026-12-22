@@ -431,21 +431,28 @@ back to the latter only when there's no in-flight query or `interrupt()` fails �
 ## Run cost reporting
 
 `Session.convertToSessionEvent()` dispatches a new `assistant.run_result` event
-(`{totalCostUsd, numTurns}`) whenever an SDK `result` message carries a numeric
+(`{totalCostUsd, numTurns, costUnknown?, limit?}`) whenever an SDK `result` message carries a numeric
 `total_cost_usd` — for both success and error results, since an aborted/failed run can still
 have accrued cost. Dispatched in addition to (not instead of) the existing `session.error`
 mapping for error results.
 
-**Why this can't drive real-time cancellation:** the Agent SDK only reports `total_cost_usd`
-(and `num_turns`, `modelUsage`) on the terminal `result` message of a `query()` stream — after
-every turn of that run has already executed. By the time `assistant.run_result` fires, there is
-nothing left to abort for that run. Real-time, mid-run token counts *are* available (each
-`assistant` message's `usage.input_tokens`/`output_tokens`, mapped to `assistant.usage` — see
-"Tool execution events" above), which is why the interactive turn/token thresholds
-(`chat-view.md`) enforce in real time on turn count and token count, and treat the dollar
-threshold as informational-only, checked once `assistant.run_result` arrives. Faking a
-per-turn cost estimate to enable "real-time" dollar cancellation was deliberately avoided —
-see the invariant below.
+**Cost limit.** The SDK only reports `total_cost_usd` on the terminal `result` message, so the
+plugin cannot cancel on cost itself. Instead `Session.send({maxBudgetUsd})` passes a positive
+value as `Options.maxBudgetUsd` for that call, and the CLI stops the run (it can overshoot by the
+step in progress). Queries routed to the local endpoint never carry it, and report `costUnknown`: the
+CLI's dollar figure for them is not what they cost. The turn and token thresholds (`chat-view.md`) stay plugin-side, fed by
+`assistant.turn_start` and `assistant.usage`.
+
+A run ended by `abort()` dispatches `session.idle` with `stopped: true` and no `session.error`, even
+though the CLI answers the interrupt with an `error_during_execution` result.
+
+A result of subtype `error_max_budget_usd` or `error_max_turns` dispatches `session.error` with
+`limit: 'budget' | 'turns'` and a complete message to show as is. If the SDK then also throws,
+`send()` resolves without a second `session.error`.
+
+`costUnknown` is set when the per-run figure cannot be derived: the call resumed a conversation,
+no earlier total is known, and the CLI reports cumulative totals or its version is unknown
+(`isRunCostKnown()`).
 
 **Cumulative vs. per-run `total_cost_usd` (issue #264):** `Session.send()` spawns a fresh CLI
 process per call, resuming the prior conversation via `resume`. Through CLI 2.1.276,
@@ -747,7 +754,18 @@ is re-exported from `agentService.ts` as `SDKPartialAssistantMessage['event']` (
 directly from `@anthropic-ai/sdk`) so this module stays the sole point of contact with SDK package
 internals.
 
-`Session.convertToSessionEvent()`'s `'stream_event'` case only acts on `content_block_delta`:
+**One `assistant` message per content block.** The CLI emits them sharing `message.id`, with
+non-final usage, and marks subagent messages with `parent_tool_use_id`. `Session` therefore:
+
+- dispatches `assistant.turn_start` once per main-loop `message.id`;
+- dispatches `assistant.usage` as increments over the highest figures seen for that id (including
+  the final counts from the `message_delta` stream event), so summing them counts each message once;
+- accumulates the text of all main-loop text blocks of the run, separated by a blank line, and
+  sends that whole text in `assistant.message`;
+- takes only tool calls and usage from subagent messages (empty `model`), and ignores their stream
+  events.
+
+`Session.convertToSessionEvent()`'s `'stream_event'` case takes text from `content_block_delta`:
 `text_delta` → `assistant.message_delta`, `thinking_delta` → `assistant.reasoning_delta`, both with
 `{content, deltaContent}` equal to just that chunk's text — these are genuine incremental deltas,
 unlike the old behavior described below. `ttft_ms` (present only on the turn's first non-ping
@@ -760,9 +778,9 @@ getting a dedicated event type for one optional number.
 `assistant.message_delta`/`assistant.reasoning_delta` redispatch from `text`/`thinking` content
 blocks when it's true — those blocks' text already streamed incrementally via `'stream_event'`.
 `tool_use` handling (`tool.execution_start`), `assistant.usage`, and the whole-message
-`assistant.message` reconciliation dispatch are unaffected and always fire; `assistant.message`
+`assistant.message` reconciliation dispatch (only for messages with text) are unaffected; `assistant.message`
 is a no-op on the view side unless the accumulated streamed text actually differs from the
-complete message's text (`chat-view.md`'s streaming section), so it never re-renders a second
+run's accumulated text (`chat-view.md`'s streaming section), so it never re-renders a second
 copy of a turn that streamed correctly.
 
 **Without** `includePartialMessages` (every non-chat-panel caller), the `'assistant'` case's

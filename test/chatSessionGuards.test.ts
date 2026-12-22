@@ -1,4 +1,5 @@
 import {describe, it, expect, vi, beforeEach} from 'vitest';
+import * as obsidian from 'obsidian';
 import type {App} from 'obsidian';
 import {createMockApp} from './setup';
 import {SynapseView} from '../src/synapseView';
@@ -13,7 +14,9 @@ const h = vi.hoisted(() => ({
 	approvals: [] as {request: Record<string, unknown>; resolve: (outcome: unknown) => void}[],
 	materialize: vi.fn(async () => new Map<unknown, string>()),
 	persist: vi.fn(async () => {}),
+	notices: [] as string[],
 }));
+
 
 vi.mock('../src/modals/toolApprovalModal', () => ({
 	ToolApprovalModal: class {
@@ -149,7 +152,7 @@ function createHarness() {
 		view.isStreaming = false;
 	};
 
-	return {view, plugin, queries, sessions, createSession, send, init, startConversation, finalize, addInfo, taskPanel};
+	return {view, plugin, queries, sessions, createSession, send, init, startConversation, finalize, addInfo, taskPanel, notices: h.notices};
 }
 
 const canUse = (view: SynapseView) => view.buildSessionConfig({}).canUseTool!;
@@ -162,7 +165,9 @@ const askOptions = (extra: Record<string, unknown> = {}) => ({
 const allow = {result: {behavior: 'allow', updatedInput: {}}, persistRules: []};
 
 beforeEach(() => {
+	vi.spyOn(obsidian, 'Notice').mockImplementation(function (message: unknown) { h.notices.push(String(message)); });
 	h.approvals.length = 0;
+	h.notices.length = 0;
 	h.materialize.mockReset().mockImplementation(async () => new Map());
 	h.persist.mockClear();
 });
@@ -460,5 +465,182 @@ describe('restoring a streaming background conversation', () => {
 		expect(taskPanel).toHaveBeenCalledWith([{content: 'step', status: 'pending', activeForm: 'stepping'}]);
 		queries[1]!.end();
 		await sending;
+	});
+});
+
+describe('run limits follow the conversation', () => {
+	const turn = (id: string, parent: string | null = null) => ({
+		type: 'assistant', parent_tool_use_id: parent,
+		message: {id, model: 'm', content: [], usage: {input_tokens: 10, output_tokens: 1}},
+	});
+
+	/** A conversation with a run in progress and one turn done. */
+	const startRun = async (harness: ReturnType<typeof createHarness>, id: string) => {
+		await harness.startConversation(id);
+		const sending = harness.send('work');
+		await tick();
+		const query = harness.queries[harness.queries.length - 1]!;
+		query.push(turn(`${id}-1`));
+		await tick();
+		return {query, sending};
+	};
+
+	const limitMessages = (addInfo: {mock: {calls: unknown[][]}}) =>
+		addInfo.mock.calls.filter(c => String(c[0]).includes('turn limit of'));
+
+	it('stops a hidden run that goes over the turn limit, keeping its text', async () => {
+		const harness = createHarness();
+		harness.plugin.settings.loopTurnThreshold = 2;
+		const {query} = await startRun(harness, 'a');
+		query.push({type: 'assistant', parent_tool_use_id: null, message: {id: 'a-1', content: [{type: 'text', text: 'partial'}]}});
+		await tick();
+
+		harness.view.newConversation();
+		const bg = harness.view.activeSessions.get('a')!;
+		query.push(turn('a-2'));
+		await tick();
+		expect(query.interrupt).not.toHaveBeenCalled();
+		query.push(turn('a-3'));
+		await tick();
+
+		expect(query.interrupt).toHaveBeenCalledOnce();
+		expect(bg.isStreaming).toBe(false);
+		expect(bg.messages.map(m => m.content)).toContain('partial');
+		expect(bg.messages.filter(m => m.content.includes('turn limit of'))).toHaveLength(1);
+
+		// The CLI's error result after an interrupt is not a second message.
+		query.push({type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 3});
+		query.end();
+		await tick();
+		expect(bg.messages.filter(m => m.content.startsWith('Error:'))).toEqual([]);
+	});
+
+	it('keeps counting after the conversation comes back to the front', async () => {
+		const harness = createHarness();
+		harness.plugin.settings.loopTurnThreshold = 2;
+		const {query} = await startRun(harness, 'a');
+
+		harness.view.newConversation();
+		query.push(turn('a-2'));
+		await tick();
+		await harness.view.sidebar.selectSession('a');
+		query.push(turn('a-3'));
+		await tick();
+
+		expect(query.interrupt).toHaveBeenCalledOnce();
+		expect(limitMessages(harness.addInfo)).toHaveLength(1);
+	});
+
+	it('gives another conversation its own counters', async () => {
+		const harness = createHarness();
+		harness.plugin.settings.loopTurnThreshold = 2;
+		const {query: a} = await startRun(harness, 'a');
+		harness.view.newConversation();
+		const {query: b} = await startRun(harness, 'b');
+		b.push(turn('b-2'));
+		await tick();
+
+		expect(a.interrupt).not.toHaveBeenCalled();
+		expect(b.interrupt).not.toHaveBeenCalled();
+	});
+
+	it('reads the cost limit when the message is sent', async () => {
+		const harness = createHarness();
+		await harness.startConversation('a');
+		expect(harness.queries[0]!.options).not.toHaveProperty('maxBudgetUsd');
+
+		harness.plugin.settings.loopCostThresholdUsd = 0.25;
+		void harness.send('again');
+		await tick();
+
+		expect(harness.queries[1]!.options.maxBudgetUsd).toBe(0.25);
+		expect(harness.createSession).toHaveBeenCalledOnce();
+	});
+
+	it('shows one message when the cost limit ends the run', async () => {
+		const harness = createHarness();
+		harness.plugin.settings.loopCostThresholdUsd = 0.25;
+		const {query, sending} = await startRun(harness, 'a');
+		harness.addInfo.mockClear();
+		query.push({type: 'result', subtype: 'error_max_budget_usd', is_error: true, num_turns: 2, total_cost_usd: 0.3});
+		query.fail(new Error('Claude Code returned an error result: error_max_budget_usd'));
+		await sending;
+
+		expect(harness.addInfo).toHaveBeenCalledOnce();
+		expect(String(harness.addInfo.mock.calls[0]![0])).toMatch(/cost limit of \$0\.25/);
+	});
+});
+
+describe('notice when a hidden conversation ends', () => {
+	const ok = {type: 'result', subtype: 'success', is_error: false, num_turns: 1, total_cost_usd: 0.0123};
+
+	const hiddenRun = async (settings: Record<string, unknown> = {}) => {
+		const harness = createHarness();
+		Object.assign(harness.plugin.settings, settings);
+		void harness.send('work');
+		await tick();
+		const query = harness.queries[0]!;
+		harness.init(query, 'a');
+		await tick();
+		harness.view.sessionNames['a'] = '[chat] Chat: tidy my notes';
+		harness.view.newConversation();
+		harness.notices.length = 0;
+		return {...harness, query};
+	};
+
+	it('names it once, with the cost', async () => {
+		const {query, notices} = await hiddenRun();
+		query.push(ok);
+		query.end();
+		await tick();
+
+		expect(notices).toEqual(['Claude Synapse: "Chat: tidy my notes" finished ($0.0123).']);
+	});
+
+	it('says when it failed, once', async () => {
+		const {query, notices} = await hiddenRun();
+		query.push({type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1});
+		query.fail(new Error('boom'));
+		await tick();
+
+		expect(notices).toEqual(['Claude Synapse: "Chat: tidy my notes" failed.']);
+	});
+
+	it('says when a limit stopped it', async () => {
+		const {query, notices} = await hiddenRun({loopTokenThreshold: 5});
+		query.push({type: 'assistant', parent_tool_use_id: null, message: {id: 'x', content: [], usage: {input_tokens: 10, output_tokens: 1}}});
+		query.push(ok);
+		query.end();
+		await tick();
+
+		expect(notices).toEqual(['Claude Synapse: "Chat: tidy my notes" stopped at a run limit.']);
+	});
+
+	it('can be turned off', async () => {
+		const {query, notices} = await hiddenRun({backgroundRunNotice: false});
+		query.push(ok);
+		query.end();
+		await tick();
+
+		expect(notices).toEqual([]);
+	});
+
+	it('stays quiet about a run the user stopped', async () => {
+		const harness = createHarness();
+		await harness.startConversation('a');
+		void harness.send('work');
+		await tick();
+		const query = harness.queries[1]!;
+		const interrupted = deferred();
+		query.interrupt.mockReturnValue(interrupted.promise);
+		const stopping = harness.view.handleAbort();
+		harness.view.newConversation();
+		harness.notices.length = 0;
+		interrupted.resolve();
+		await stopping;
+		query.end();
+		await tick();
+
+		expect(harness.notices).toEqual([]);
 	});
 });

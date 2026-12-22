@@ -121,22 +121,14 @@ export interface SynapseSettings {
 	loopTokenThreshold: number;
 	/**
 	 * Max dollar cost of a single chat run (not the whole conversation). 0 = off.
-	 * Unlike the turn/token thresholds, this cannot drive true in-flight
-	 * cancellation — the SDK only reports `total_cost_usd` on the terminal
-	 * `result` message, after the run has already finished (see
-	 * specs/agent-service.md "Run cost reporting"). When set, an exceeded run
-	 * surfaces an informational "over budget" chat message after the fact
-	 * rather than a false "cancelled" claim.
-	 *
-	 * Compared against `assistant.run_result.totalCostUsd`, which `Session`
-	 * (`session.ts`) always normalizes to a per-run figure before dispatching it
-	 * — including on a CLI (>= 2.1.277) that reports a resumed/forked session's
-	 * `total_cost_usd` as a cumulative total rather than a per-run one. Without
-	 * that normalization this threshold would compare a per-run budget against a
-	 * whole-conversation total and fire on every turn once the conversation, not
-	 * just one run, crossed it.
+	 * Sent as the SDK's `maxBudgetUsd` with each message, so the CLI stops the run; it can
+	 * overshoot by the step in progress. A run that still ends over it is flagged afterwards,
+	 * using the per-run figure `Session` derives (CLI >= 2.1.277 reports a resumed
+	 * conversation's total cumulatively).
 	 */
 	loopCostThresholdUsd: number;
+	/** Show a notice when a conversation that is not in front finishes or fails. */
+	backgroundRunNotice: boolean;
 }
 
 export const DEFAULT_SETTINGS: SynapseSettings = {
@@ -170,6 +162,7 @@ export const DEFAULT_SETTINGS: SynapseSettings = {
 	loopTurnThreshold: 0,
 	loopTokenThreshold: 0,
 	loopCostThresholdUsd: 0,
+	backgroundRunNotice: true,
 }
 
 /** Fields stored in vault-specific local storage instead of data.json. */
@@ -730,7 +723,7 @@ export class SynapseSettingTab extends PluginSettingTab {
 
 		new Setting(panel)
 			.setName('Dollar budget (USD)')
-			.setDesc('Flag a chat run once its cost reaches this amount. Cost is only reported by the SDK after a run finishes, so this cannot stop a run in-flight — it surfaces an "over budget" notice once the total is known. Use the turn or token limit above for real-time auto-cancellation. 0 = off (no limit).')
+			.setDesc('Stop a chat run once its cost reaches this amount. The step in progress completes, so a run can go slightly over. Local models are not affected. 0 = off (no limit).')
 			.addText(text => {
 				text.inputEl.type = 'number';
 				text.inputEl.min = '0';
@@ -745,6 +738,16 @@ export class SynapseSettingTab extends PluginSettingTab {
 						}
 					});
 			});
+
+		new Setting(panel)
+			.setName('Background run notices')
+			.setDesc('Show a notice when a conversation you are not looking at finishes or fails.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.backgroundRunNotice)
+				.onChange(async (value) => {
+					this.plugin.settings.backgroundRunNotice = value;
+					await this.plugin.saveSettings();
+				}));
 
 	}
 

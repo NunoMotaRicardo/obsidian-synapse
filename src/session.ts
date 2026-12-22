@@ -128,6 +128,14 @@ export function computeRunCostDelta(total: number, prevCumulativeUsd: number | u
 }
 
 /**
+ * Whether `computeRunCostDelta()`'s answer is this run's cost. Without a baseline, a resumed
+ * conversation on a CLI that may report cumulative totals cannot be told apart.
+ */
+export function isRunCostKnown(resumed: boolean, prevCumulativeUsd: number | undefined, cliVersion: string | undefined): boolean {
+	return !resumed || prevCumulativeUsd !== undefined || isCliVersionAtLeast(cliVersion, CUMULATIVE_COST_CLI_VERSION) === false;
+}
+
+/**
  * Cap on `SynapseSettings.sessionCostBaselines` (issue #269 AC-1) — the persisted map of
  * last-seen cumulative `total_cost_usd` per session id, used to seed a cold-resumed session's
  * cost-delta baseline (see `upsertSessionCostBaseline()` below). Keeps the settings file from
@@ -264,6 +272,8 @@ export const autoApproveReadOnlyTools: CanUseTool = async (toolName, input) => {
 
 // ── Session event types ─────────────────────────────────────────
 
+export type RunLimit = 'budget' | 'turns';
+
 /**
  * Typed event map for the session-event seam (`Session.dispatch()` / `Session.on()` /
  * `AgentService.createSession()`'s `onEvent` callback). Keys are the exact string literals
@@ -280,23 +290,25 @@ export interface SessionEvents {
 	/** Capture-and-cache refresh of context usage / supported commands / supported agents (#130). */
 	'session.metadata': QueryMetadataCache;
 	/** The stream for the current turn ended (success or already-reported error). */
-	'session.idle': Record<string, never>;
-	'session.error': {error: string};
+	'session.idle': {stopped?: boolean};
+	/** `limit` marks a run ended by an SDK limit; `error` is then a complete message to show as is. */
+	'session.error': {error: string; limit?: RunLimit; stopped?: boolean};
 	'session.compaction_complete': {
 		preCompactionTokens?: number;
 		postCompactionTokens?: number;
 		durationMs?: number;
 		trigger?: 'manual' | 'auto';
 	};
-	/** A new turn started (one per `assistant` SDKMessage, i.e. possibly more than once per send()). */
+	/** A new turn started (one per main-loop assistant message id, i.e. possibly several per send()). */
 	'assistant.turn_start': Record<string, never>;
 	'assistant.message_delta': {content: string; deltaContent: string; ttftMs?: number};
 	'assistant.reasoning_delta': {content: string; deltaContent: string; ttftMs?: number};
-	/** Reconciliation dispatch of the turn's full accumulated text. */
+	/** Reconciliation dispatch of all the text of the run so far. */
 	'assistant.message': {content: string};
+	/** Increments: summing them gives each message's usage once. `model` is empty for subagents. */
 	'assistant.usage': {inputTokens: number; outputTokens: number; model: string};
 	/** Dispatched once per run when the terminal SDKResultMessage reports a dollar cost (#88). */
-	'assistant.run_result': {totalCostUsd: number; numTurns: number};
+	'assistant.run_result': {totalCostUsd: number; numTurns: number; costUnknown?: boolean; limit?: RunLimit};
 	'tool.execution_start': {toolName: string; toolCallId: string; input: unknown};
 	'tool.execution_complete': {
 		toolCallId: string;
@@ -325,7 +337,23 @@ interface SessionRun {
 	query: Query | null;
 	/** Set by `abort()` before anything else: whatever the stream does afterwards was asked for. */
 	cancelled: boolean;
+	/** An SDK limit ended the run and was reported; a following throw says nothing new. */
+	limitReached: boolean;
+	maxBudgetUsd?: number;
+	resumed: boolean;
+	/** All main-loop text so far. */
+	text: string;
+	hasStreamedText: boolean;
+	separatorPending: boolean;
+	/** Id of the main-loop message being streamed. */
+	streamMessageId: string | null;
+	turnIds: Set<unknown>;
+	/** Highest usage seen per message: one message per content block, each with partial figures. */
+	usage: Map<unknown, {input: number; output: number}>;
 }
+
+/** Between two text blocks of a run, so text written around a tool call does not run together. */
+const BLOCK_SEPARATOR = '\n\n';
 
 /**
  * Session wraps the Agent SDK's query() to provide a stateful session API
@@ -483,8 +511,13 @@ export class Session {
 	 * `Session`/`AgentService` hold no `App` reference of their own (architecture rule:
 	 * SDK/session plumbing stays UI-agnostic), so `SynapseView` passes it per call.
 	 */
-	async send(options: {prompt: string; additionalDirectories?: string[]; timeoutMs?: number; app?: App}): Promise<void> {
-		const run: SessionRun = {controller: new AbortController(), query: null, cancelled: false};
+	async send(options: {prompt: string; additionalDirectories?: string[]; timeoutMs?: number; app?: App; maxBudgetUsd?: number}): Promise<void> {
+		const run: SessionRun = {
+			controller: new AbortController(), query: null, cancelled: false, limitReached: false,
+			maxBudgetUsd: options.maxBudgetUsd, resumed: !!this.resumeSessionId,
+			text: '', hasStreamedText: false, separatorPending: false, streamMessageId: null,
+			turnIds: new Set(), usage: new Map(),
+		};
 		this.currentRun = run;
 		// A stopped run can still be draining when the next one starts; it must stay silent.
 		const superseded = () => run.cancelled && this.currentRun !== run;
@@ -501,6 +534,7 @@ export class Session {
 					abortController: ctrl,
 					...(resumeSessionId ? {resume: resumeSessionId} : {}),
 					...(mergedAdditionalDirectories.length > 0 ? {additionalDirectories: mergedAdditionalDirectories} : {}),
+					...(options.maxBudgetUsd && options.maxBudgetUsd > 0 ? {maxBudgetUsd: options.maxBudgetUsd} : {}),
 				};
 
 				const stream = this.service.createQuery({
@@ -530,7 +564,7 @@ export class Session {
 						// Convert SDKMessage to a SessionEvent, dispatching it directly (see
 						// convertToSessionEvent()'s doc comment for why it dispatches rather than
 						// returns).
-						this.convertToSessionEvent(sdkMsg, superseded());
+						this.convertToSessionEvent(sdkMsg, run, superseded());
 
 						// Capture-and-cache (issue #130): refresh context usage / supported
 						// commands / supported agents while the process is still known to be
@@ -552,16 +586,20 @@ export class Session {
 				}
 
 				// Dispatch session.idle when the stream ends
-				if (!superseded()) this.dispatch('session.idle', {});
+				if (!superseded()) this.dispatch('session.idle', run.cancelled ? {stopped: true} : {});
 			}, {abortController: run.controller, timeoutMs: options.timeoutMs});
 		} catch (e) {
+			if (run.cancelled && !run.limitReached && !superseded()) {
+				// Nothing else tells a listener that did not press Stop that the run is over.
+				this.dispatch('session.idle', {stopped: true});
+			}
 			if (e instanceof Error && e.name === 'AbortError') {
 				// User aborted — this is expected
 				return;
 			}
-			if (run.cancelled) {
-				// The CLI can surface a graceful interrupt() as a thrown "error result" rather
-				// than a clean AbortError — still an expected stop, not a failure to report.
+			if (run.cancelled || run.limitReached) {
+				// The CLI can surface a graceful interrupt() or a limit stop as a thrown "error
+				// result" rather than a clean end — still an expected stop, not a second failure.
 				return;
 			}
 			this.dispatch('session.error', {error: e instanceof Error ? e.message : String(e)});
@@ -629,6 +667,16 @@ export class Session {
 		}
 	}
 
+	/** Dispatch only what `usage` adds to what was already reported for this message. */
+	private recordUsage(run: SessionRun, key: unknown, usage: {input_tokens?: number | null; output_tokens?: number | null}, model: string): void {
+		const seen = run.usage.get(key) ?? {input: 0, output: 0};
+		const input = Math.max(seen.input, usage.input_tokens ?? 0);
+		const output = Math.max(seen.output, usage.output_tokens ?? 0);
+		run.usage.set(key, {input, output});
+		if (input === seen.input && output === seen.output) return;
+		this.dispatch('assistant.usage', {inputTokens: input - seen.input, outputTokens: output - seen.output, model});
+	}
+
 	/**
 	 * Convert an SDKMessage into `SessionEvents` dispatches. Dispatches directly (rather than
 	 * returning an event for the caller to dispatch) so every case can use the generic,
@@ -636,25 +684,36 @@ export class Session {
 	 * typing — see `SessionEvent`'s doc comment for why the wrapped `{type, data}` shape is kept
 	 * only for the type-erased `onEventCallback` path.
 	 */
-	private convertToSessionEvent(msg: SDKMessage, superseded = false): void {
+	private convertToSessionEvent(msg: SDKMessage, run: SessionRun, superseded = false): void {
 		switch (msg.type) {
 			case 'assistant': {
 				const assistantMsg = msg;
-				// Emit turn_start
-				this.dispatch('assistant.turn_start', {});
+				const message = assistantMsg.message;
+				// Subagent messages only count as spend and as tool calls: their text is not the answer.
+				const isSubagent = !!assistantMsg.parent_tool_use_id;
+				const key: unknown = message.id ?? assistantMsg;
+				if (!isSubagent && !run.turnIds.has(key)) {
+					run.turnIds.add(key);
+					this.dispatch('assistant.turn_start', {});
+				}
 				// Emit text content as message events. When partial streaming is on, the
 				// real incremental deltas already went out from the 'stream_event' case as
 				// they arrived — redispatching the now-complete block here would render the
-				// whole turn's text a second time. Skip the block-level delta and fall
-				// through to the reconciliation `assistant.message` dispatch below, which is
-				// a no-op unless the accumulated streamed text actually differs.
-				for (const block of assistantMsg.message.content) {
+				// text a second time. Skip the block-level delta and fall through to the
+				// reconciliation `assistant.message` dispatch below, which is a no-op unless
+				// the accumulated streamed text actually differs.
+				let hasText = false;
+				for (const block of message.content) {
 					if (block.type === 'text') {
+						if (isSubagent) continue;
+						const piece = (run.text ? BLOCK_SEPARATOR : '') + block.text;
+						run.text += piece;
+						hasText = true;
 						if (!this.partialMessagesEnabled) {
-							this.dispatch('assistant.message_delta', {content: block.text, deltaContent: block.text});
+							this.dispatch('assistant.message_delta', {content: piece, deltaContent: piece});
 						}
 					} else if (block.type === 'thinking') {
-						if (!this.partialMessagesEnabled) {
+						if (!isSubagent && !this.partialMessagesEnabled) {
 							const thinking = (block as {thinking: string}).thinking;
 							this.dispatch('assistant.reasoning_delta', {content: thinking, deltaContent: thinking});
 						}
@@ -664,35 +723,39 @@ export class Session {
 						this.dispatch('tool.execution_start', {toolName: toolBlock.name, toolCallId: toolBlock.id, input: toolBlock.input});
 					}
 				}
-				// Emit usage if available
-				if (assistantMsg.message.usage) {
-					this.dispatch('assistant.usage', {
-						inputTokens: assistantMsg.message.usage.input_tokens,
-						outputTokens: assistantMsg.message.usage.output_tokens,
-						model: assistantMsg.message.model,
-					});
+				if (message.usage) {
+					this.recordUsage(run, key, message.usage, isSubagent ? '' : message.model);
 				}
 				// Dispatch the full message event directly (not returned, to avoid double-dispatch)
-				this.dispatch('assistant.message', {
-					content: assistantMsg.message.content.filter(b => b.type === 'text').map(b => (b as {text: string}).text).join(''),
-				});
+				if (hasText) this.dispatch('assistant.message', {content: run.text});
 				return;
 			}
 			case 'stream_event': {
 				// Genuine incremental streaming (issue #103) — only emitted when the session
 				// was created with `includePartialMessages: true` (the interactive chat
-				// panel). The complete `assistant` message for this turn still follows; see
+				// panel). The complete `assistant` messages for this turn still follow; see
 				// the 'assistant' case above for why it doesn't redispatch these deltas.
 				const partial = msg;
+				if (partial.parent_tool_use_id) return;
 				const streamEvent = partial.event;
-				if (streamEvent.type === 'content_block_delta') {
+				if (streamEvent.type === 'message_start') {
+					run.streamMessageId = streamEvent.message.id;
+				} else if (streamEvent.type === 'message_delta') {
+					// The only place the message's final output count is reported.
+					if (run.streamMessageId && streamEvent.usage) this.recordUsage(run, run.streamMessageId, streamEvent.usage, '');
+				} else if (streamEvent.type === 'content_block_start') {
+					if (streamEvent.content_block.type === 'text' && run.hasStreamedText) run.separatorPending = true;
+				} else if (streamEvent.type === 'content_block_delta') {
 					const delta = streamEvent.delta;
 					// ttft_ms only rides the turn's first non-ping stream event — surface it
 					// alongside whichever delta happens to carry it rather than adding a
 					// dedicated event type for a single optional field.
 					const ttft = typeof partial.ttft_ms === 'number' ? {ttftMs: partial.ttft_ms} : {};
 					if (delta.type === 'text_delta') {
-						this.dispatch('assistant.message_delta', {content: delta.text, deltaContent: delta.text, ...ttft});
+						const piece = (run.separatorPending ? BLOCK_SEPARATOR : '') + delta.text;
+						run.separatorPending = false;
+						run.hasStreamedText = true;
+						this.dispatch('assistant.message_delta', {content: piece, deltaContent: piece, ...ttft});
 					} else if (delta.type === 'thinking_delta') {
 						this.dispatch('assistant.reasoning_delta', {content: delta.thinking, deltaContent: delta.thinking, ...ttft});
 					}
@@ -730,6 +793,9 @@ export class Session {
 			}
 			case 'result': {
 				const resultMsg = msg;
+				const subtype = (resultMsg as {subtype?: string}).subtype;
+				const limit: RunLimit | undefined = subtype === 'error_max_budget_usd' ? 'budget'
+					: subtype === 'error_max_turns' ? 'turns' : undefined;
 				// Surface the run's total dollar cost, once known (issue #88). Anthropic
 				// only reports total_cost_usd on this terminal message — after every turn
 				// of the run has already completed — so this cannot drive true in-flight
@@ -744,19 +810,30 @@ export class Session {
 					// already resolved — never a blocking version check on the send() path.
 					// `lastCumulativeCostUsd` is always advanced to `total` afterward so the
 					// next result diffs against the right baseline.
-					const runCostUsd = computeRunCostDelta(total, this.lastCumulativeCostUsd, this.service.cachedCliVersion);
+					const version = this.service.cachedCliVersion;
+					const runCostUsd = computeRunCostDelta(total, this.lastCumulativeCostUsd, version);
+					const isLocal = !!this.config.model && this.service.isLocalModel(this.config.model);
+					const costUnknown = isLocal || !isRunCostKnown(run.resumed, this.lastCumulativeCostUsd, version);
 					this.lastCumulativeCostUsd = total;
-					this.dispatch('assistant.run_result', {totalCostUsd: runCostUsd, numTurns: resultMsg.num_turns});
+					this.dispatch('assistant.run_result', {
+						totalCostUsd: runCostUsd,
+						numTurns: resultMsg.num_turns,
+						...(costUnknown ? {costUnknown} : {}),
+						...(limit ? {limit} : {}),
+					});
 				}
-				if (resultMsg.is_error && !superseded) {
+				// The CLI answers an interrupt with an error result: a stop, not a failure.
+				if (resultMsg.is_error && !superseded && (limit || !run.cancelled)) {
 					const raw = (resultMsg as {result?: string}).result;
-					const subtype = (resultMsg as {subtype?: string}).subtype;
-					const error = (typeof raw === 'string' && raw)
-						? raw
-						: subtype === 'error_max_turns'
-							? 'The agent hit its turn limit before finishing. Try again or narrow the request.'
-							: `Query failed${subtype ? ` (${subtype})` : ''}.`;
-					this.dispatch('session.error', {error});
+					let error = (typeof raw === 'string' && raw) ? raw : `Query failed${subtype ? ` (${subtype})` : ''}.`;
+					if (limit === 'budget') {
+						const amount = run.maxBudgetUsd ? ` of $${run.maxBudgetUsd}` : '';
+						error = `Claude Synapse: run stopped — reached the cost limit${amount} (Settings → Capabilities → Dollar budget). A run can go slightly over.`;
+					} else if (limit === 'turns') {
+						error = 'Claude Synapse: run stopped — reached the agent turn limit. Send a follow-up to continue.';
+					}
+					if (limit) run.limitReached = true;
+					this.dispatch('session.error', {error, ...(limit ? {limit} : {}), ...(run.cancelled ? {stopped: true} : {})});
 				}
 				return; // session.idle is dispatched after the loop
 			}

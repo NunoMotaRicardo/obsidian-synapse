@@ -36,6 +36,7 @@ import {AskUserQuestionModal} from './modals/askUserQuestionModal';
 import {ElicitationModal} from './modals/elicitationModal';
 import type {BackgroundSession} from './view/backgroundSession';
 
+import {exceededLimitReason, newRunCounters, type RunCounters} from './view/runLimits';
 import {buildSourceFilter, buildSourceInventory} from './view/sourceFilter';
 import {buildPrompt, cleanupAttachmentTempFiles, computeAdditionalDirectories, materializeBlobAttachments, buildSelfImproveHint, buildTurnContextBlock, buildResilienceHint, resolveNoteImageEmbeds, isSlashCommandInput, parseModelCommand, formatModelStatus, resolveModelCommandArg, upsertSessionContext, resolveSavedSelection} from './view/sessionConfig';
 import {friendlyEndpointAuthError, friendlyWriteToolError, stripErrorPrefix} from './toolErrors';
@@ -188,14 +189,9 @@ export class SynapseView extends ItemView implements ViewContext {
 
 	// ── Run-level guardrail counters (issue #88) ────────────────
 	// Unlike turnStartTime/turnUsage above (reset per rendered assistant
-	// message), these accumulate across an entire handleSend() run — a run can
-	// span several `assistant.turn_start` events (tool-use loops) before
-	// `session.idle`. Reset at the start of every handleSend() call, not at
-	// finalizeStreamingMessage() (which fires per rendered message).
-	runTurnCount = 0;
-	runUsage: {totalTokens: number} = {totalTokens: 0};
-	/** True once handleAbort() has been triggered by a threshold in the current run, so the resulting session.idle/error doesn't also re-report it. */
-	runAutoCancelled = false;
+	// message), these cover an entire handleSend() run. They travel with the
+	// conversation to the background and back.
+	runCounters: RunCounters = newRunCounters();
 
 	// ── Task/plan tracking (TodoWrite, or TaskCreate/TaskUpdate) ─
 	/**
@@ -954,9 +950,8 @@ export class SynapseView extends ItemView implements ViewContext {
 		// Reset run-level guardrail counters (issue #88) — a fresh run starts here,
 		// distinct from the per-message turnStartTime/turnUsage reset in
 		// finalizeStreamingMessage().
-		this.runTurnCount = 0;
-		this.runUsage = {totalTokens: 0};
-		this.runAutoCancelled = false;
+		const counters = newRunCounters();
+		this.runCounters = counters;
 
 		try {
 			const session = await this.ensureSession();
@@ -1021,11 +1016,13 @@ export class SynapseView extends ItemView implements ViewContext {
 				return;
 			}
 
+			const costLimit = this.plugin.settings.loopCostThresholdUsd;
 			const message = {
 				prompt: promptForSend,
 				// Without it the plugin-folder settings.json (saved allow and deny rules) is not applied.
 				app: this.app,
 				...(additionalDirectories.length > 0 ? {additionalDirectories} : {}),
+				...(costLimit > 0 ? {maxBudgetUsd: costLimit} : {}),
 			};
 			try {
 				await session.send(message);
@@ -1054,7 +1051,7 @@ export class SynapseView extends ItemView implements ViewContext {
 			// a second failure. The guardrail's specific reason was already shown; don't
 			// re-report it here as a generic "Error: Operation aborted". Same rationale as
 			// the session.error handler above.
-			if (!this.runAutoCancelled) {
+			if (!counters.autoCancelled) {
 				this.renderer.addInfoMessage(this.formatErrorForChat(String(e)));
 			}
 		}
@@ -1110,39 +1107,18 @@ export class SynapseView extends ItemView implements ViewContext {
 
 	/**
 	 * Interactive Tier-1 loop guardrails (issue #88). Checked on every
-	 * `assistant.turn_start` / `assistant.usage` event for the current run
-	 * (reset per handleSend() call — see runTurnCount/runUsage). Distinct from
-	 * the SDK's raw `maxTurns`: this is a plugin-side cap that auto-cancels via
-	 * `Session.abort()` (the same path `session.error` already uses) and shows
-	 * a clear, specific reason — not the SDK's silent "reached max turns".
-	 *
-	 * Only the turn and token thresholds are enforced here in real time —
-	 * dollar cost is only known after a run finishes (see
-	 * `assistant.run_result` handling above / specs/agent-service.md), so it
-	 * can't drive in-flight cancellation and is surfaced separately.
-	 *
-	 * Turn check is `>` (not `>=`): `runTurnCount` is incremented on
-	 * `assistant.turn_start` *before* this runs, so by the time turn N is seen
-	 * the model has already completed N turns of work. `>` lets the run
-	 * complete up to `turnLimit` turns and only cancels once it tries to go
-	 * beyond that — `>=` would cancel on the very first turn for a limit of 1,
-	 * allowing zero turns of actual work.
+	 * `assistant.turn_start` / `assistant.usage` event of the current run. Distinct
+	 * from the SDK's raw `maxTurns`: a plugin-side cap that auto-cancels via
+	 * `Session.abort()` and shows a specific reason. Cost is not checked here: it is
+	 * only known when a run ends, so the SDK enforces that limit.
 	 */
 	checkLoopThresholds(): void {
-		if (this.runAutoCancelled || !this.isStreaming) return;
+		if (this.runCounters.autoCancelled || !this.isStreaming) return;
 
-		const turnLimit = this.plugin.settings.loopTurnThreshold;
-		const tokenLimit = this.plugin.settings.loopTokenThreshold;
-
-		let reason: string | null = null;
-		if (turnLimit > 0 && this.runTurnCount > turnLimit) {
-			reason = `Claude Synapse: run auto-cancelled — reached the turn limit of ${turnLimit.toLocaleString()} (Settings → Capabilities → Turn limit).`;
-		} else if (tokenLimit > 0 && this.runUsage.totalTokens >= tokenLimit) {
-			reason = `Claude Synapse: run auto-cancelled — reached the token budget of ${tokenLimit.toLocaleString()} tokens (Settings → Capabilities → Token budget).`;
-		}
+		const reason = exceededLimitReason(this.runCounters, this.plugin.settings);
 		if (!reason) return;
 
-		this.runAutoCancelled = true;
+		this.runCounters.autoCancelled = true;
 		this.renderer.addInfoMessage(reason);
 		void this.handleAbort();
 	}
@@ -1275,7 +1251,7 @@ export class SynapseView extends ItemView implements ViewContext {
 				if (this.turnStartTime === 0) {
 					this.turnStartTime = Date.now();
 				}
-				this.runTurnCount++;
+				this.runCounters.turns++;
 				this.checkLoopThresholds();
 				break;
 			case 'assistant.reasoning_delta':
@@ -1305,20 +1281,18 @@ export class SynapseView extends ItemView implements ViewContext {
 					this.turnUsage.outputTokens += outputTokens;
 					if (model) this.turnUsage.model = model;
 				}
-				this.runUsage.totalTokens += inputTokens + outputTokens;
+				this.runCounters.totalTokens += inputTokens + outputTokens;
 				this.checkLoopThresholds();
 				break;
 			}
 			case 'assistant.run_result': {
-				// Dollar cost is only known once the run has already finished (see
-				// agentService.ts) — can't auto-cancel on it, but can flag it after
-				// the fact rather than silently ignoring an over-budget run (#88/AC-2).
+				// The SDK stops a run at the dollar limit, but the last step can overshoot it and
+				// still succeed. A run it did stop is reported by `session.error` alone.
 				const costThreshold = this.plugin.settings.loopCostThresholdUsd;
-				const {totalCostUsd} = event.data;
-				if (costThreshold > 0 && totalCostUsd >= costThreshold) {
+				const {totalCostUsd, costUnknown, limit} = event.data;
+				if (!limit && !costUnknown && costThreshold > 0 && totalCostUsd >= costThreshold) {
 					this.renderer.addInfoMessage(
-						`Claude Synapse: this run cost $${totalCostUsd.toFixed(4)}, over your $${costThreshold.toFixed(2)} budget. ` +
-						`Cost is only known once a run finishes, so it couldn't be stopped in-flight — use the turn or token limit in Settings for real-time auto-cancellation.`
+						`Claude Synapse: this run cost $${totalCostUsd.toFixed(4)}, over your $${costThreshold.toFixed(2)} budget.`
 					);
 				}
 				// Persist this session's raw cumulative cost baseline (issue #269 AC-1) so a
@@ -1343,7 +1317,7 @@ export class SynapseView extends ItemView implements ViewContext {
 				this.updateConfigUI();
 				break;
 			case 'session.error': {
-				const errMsg = event.data.error;
+				const {error: errMsg, limit} = event.data;
 				if (this.currentSession) {
 					try { void this.currentSession.abort(); } catch { /* ignore */ }
 				}
@@ -1351,8 +1325,8 @@ export class SynapseView extends ItemView implements ViewContext {
 				// checkLoopThresholds() already reported the specific guardrail reason and
 				// triggered this abort — the resulting session.error is an expected
 				// consequence of that cancellation, not a second failure to report.
-				if (!this.runAutoCancelled) {
-					this.renderer.addInfoMessage(this.formatErrorForChat(errMsg));
+				if (!this.runCounters.autoCancelled) {
+					this.renderer.addInfoMessage(limit ? errMsg : this.formatErrorForChat(errMsg));
 				}
 				break;
 			}
@@ -1513,6 +1487,7 @@ export class SynapseView extends ItemView implements ViewContext {
 		this.pendingSessionLabel = null;
 		this.messages = [];
 		this.sessionToolGrants = new Set();
+		this.runCounters = newRunCounters();
 		if (this.fullRenderTimer) {
 			window.clearTimeout(this.fullRenderTimer);
 			this.fullRenderTimer = null;

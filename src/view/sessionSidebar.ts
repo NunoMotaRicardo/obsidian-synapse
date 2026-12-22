@@ -4,7 +4,8 @@ import type {ChatMessage} from '../types';
 import {debugTrace} from '../debug';
 import {formatTimeAgo, stripSessionTypePrefix, stripInjectedPromptContext} from './utils';
 import type {ViewContext} from './types';
-import {BackgroundSession} from './backgroundSession';
+import {BackgroundSession, type RunOutcome} from './backgroundSession';
+import {newRunCounters} from './runLimits';
 import {resolveConversationContext} from './sessionConfig';
 
 /** A single content block from an Anthropic API message (subset used for replay). */
@@ -558,6 +559,7 @@ export class SessionSidebarController {
 			turnStartTime: this.view.view.turnStartTime,
 			turnToolsUsed: [...this.view.view.turnToolsUsed],
 			turnUsage: this.view.view.turnUsage ? {...this.view.view.turnUsage} : null,
+			runCounters: this.view.view.runCounters,
 		});
 		bg.taskPlanTracker.restore(this.view.view.taskPlanTracker.snapshot());
 
@@ -575,6 +577,8 @@ export class SessionSidebarController {
 				onRunResult: (cumulativeCostUsd) => {
 					this.view.view.saveSessionCostBaseline(bg.sessionId, cumulativeCostUsd);
 				},
+				limits: () => this.view.plugin.settings,
+				onFinished: (outcome, costUsd) => this.notifyRunEnded(bg.sessionId, outcome, costUsd),
 			});
 		}
 
@@ -603,6 +607,15 @@ export class SessionSidebarController {
 
 		this.view.view.currentSession = null;
 		this.view.view.currentSessionId = null;
+	}
+
+	/** Tell the user a conversation they are not looking at has ended. */
+	private notifyRunEnded(sessionId: string, outcome: RunOutcome, costUsd: number | undefined): void {
+		if (this.view.plugin.settings.backgroundRunNotice === false) return;
+		const name = stripSessionTypePrefix(this.view.view.sessionNames[sessionId] ?? '').trim() || 'Conversation';
+		const what = outcome === 'finished' ? 'finished' : outcome === 'failed' ? 'failed' : 'stopped at a run limit';
+		const cost = costUsd === undefined ? '' : ` ($${costUsd.toFixed(4)})`;
+		new Notice(`Claude Synapse: "${name}" ${what}${cost}.`);
 	}
 
 	async restoreFromBackground(bg: BackgroundSession, token = this.selectionToken): Promise<void> {
@@ -675,6 +688,7 @@ export class SessionSidebarController {
 		this.view.view.turnStartTime = bg.turnStartTime;
 		this.view.view.turnToolsUsed = bg.turnToolsUsed;
 		this.view.view.turnUsage = bg.turnUsage;
+		this.view.view.runCounters = bg.runCounters;
 		this.view.view.configDirty = false;
 		this.view.view.lastFullRenderLen = 0;
 		this.view.view.taskPlanTracker.restore(bg.taskPlanTracker.snapshot());
@@ -773,6 +787,7 @@ export class SessionSidebarController {
 		// the background, in which case restoreFromBackground() (below) overwrites this with
 		// that session's own accumulated set.
 		this.view.view.sessionToolGrants = new Set();
+		this.view.view.runCounters = newRunCounters();
 		if (this.view.view.fullRenderTimer) {
 			window.clearTimeout(this.view.view.fullRenderTimer);
 			this.view.view.fullRenderTimer = null;
