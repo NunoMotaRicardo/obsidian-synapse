@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Telegram bot: `/stop` ends the current run and drops queued messages, and `/status` shows the run, queue, model and agent.
 - Telegram bot: optional **Spend cap per message** setting (default 0, no limit).
+- A notice when a background conversation finishes or fails, with its cost when known.
+- Spend for today and the last 7 days in settings, and a `/cost` command for the Telegram bot, from a local run ledger.
 
 ### Changed
 - Updated Claude Agent SDK to 0.3.354 and refreshed development dependencies.
@@ -17,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bulk_summarize` runs at most 3 items at once, each with a 5-minute limit.
 - Tool approval prompts may appear more often for edits, because **Allow** now grants only what the prompt lists.
 - The `.synapse-debug-checkbox` element was replaced by a button; custom CSS that targets it needs updating.
+- The chat dollar budget now stops a run; turn and token limits also apply in the background.
 
 ### Fixed
 - Saved permission rules in the plugin's `settings.json` now apply to chat turns.
@@ -30,11 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The chat panel works in its own window: Enter to send, the `/` popup, resizing and the **Sources** popover.
 - Right-click → **Delete** on a session asks for confirmation, and cancelling a search clears its status.
 - Tabs, search results, the folder picker and chips can be used from the keyboard.
+- Pressing **Stop** no longer reports a failed query.
+- Text written before a tool call no longer disappears; limits no longer trip early and footer token counts are no longer inflated.
 
 ### Security
 - Calls to a local model endpoint no longer inherit cloud credentials or custom headers.
 - A tool approval applies only to the conversation that asked, never forwards changes the prompt did not show, and saves nothing once cancelled.
 - The Telegram bot token is redacted from network errors.
+- Permission settings are no longer visible on the Claude CLI's command line (needs Claude CLI 2.1.327 or newer).
 
 ## [0.10.2] - 2026-12-08
 
