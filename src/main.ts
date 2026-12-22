@@ -1,6 +1,8 @@
 import {MarkdownView, Notice, Plugin, addIcon} from 'obsidian';
 import {DEFAULT_SETTINGS, SYNAPSE_FOLDER, SynapseSettings, SynapseSettingTab, SECURE_FIELDS, loadSecureField, saveSecureField} from "./settings";
 import {AgentService, type ModelInfo} from "./agentService";
+import {RunLedger} from './runLedger';
+import {getRunLedgerPath} from './vaultPaths';
 import {releasePluginSetTimeoutShim} from './sdkShims';
 import {fetchEndpointModels} from "./providerModels";
 import {SynapseView, SYNAPSE_VIEW_TYPE} from './synapseView';
@@ -18,6 +20,8 @@ export const SYNAPSE_ICON_SVG = '<svg viewBox="0 0 100 100" xmlns="http://www.w3
 export default class SynapsePlugin extends Plugin {
 	settings!: SynapseSettings;
 	agentService: AgentService | null = null;
+	/** One per load, so a rebuilt AgentService never writes alongside the old one. */
+	runLedger: RunLedger | null = null;
 	telegramBot: TelegramBotService | null = null;
 
 	async onload() {
@@ -137,7 +141,9 @@ export default class SynapsePlugin extends Plugin {
 		}
 		const s = this.settings;
 
+		this.runLedger ??= new RunLedger(getRunLedgerPath(this.app));
 		this.agentService = new AgentService({
+			runLedger: this.runLedger,
 			auth: {
 				type: s.authType,
 				apiKey: s.authType === 'apiKey' ? s.anthropicApiKey : undefined,

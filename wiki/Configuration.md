@@ -32,6 +32,8 @@ Choose the default agent for the chat panel, inline editor operations, semantic 
 - optional chat-run turn, token, and dollar guardrails. Each one stops a run that reaches it, including a conversation running in the background. A run can go slightly over the dollar budget before it stops.
 - **Background run notices** (on by default): a notice when a conversation you are not looking at finishes or fails.
 
+**Spend** shows what runs cost today and over the last 7 days. The figures are the CLI's estimates, and runs on a local endpoint have no cost. They come from `run-ledger.jsonl` in the plugin's folder (`plugins/claude-synapse/` under the vault's config folder), which holds one line per finished run: time, where it ran, model, session id, cost, token and turn counts, and how it ended. It holds no prompts, replies, note names or paths, is kept for 90 days and is never sent anywhere. If you sync plugin folders, the file is synced too. There is no spending cap.
+
 ## Tools
 
 **Tools approval** defaults to **Ask**, which asks before a tool runs. **Allow** automatically approves tool calls for chat, editor actions, and search. Telegram sessions always run unattended, so restrict bot access carefully.

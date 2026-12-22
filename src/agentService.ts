@@ -67,6 +67,8 @@ import {fetchEndpointModels} from './providerModels';
 import {debugTrace} from './debug';
 import {getSynapseSettingsPath} from './vaultPaths';
 import {nodeRequire} from './nodeRequire';
+import {recordRun} from './runRecorder';
+import type {RunLedger, RunSurface} from './runLedger';
 // Static import (matching the now-removed mcpBridge.ts's `_synapse/.mcp.json` read, the closest
 // precedent for reading a small vault-local JSON config synchronously) rather than the lazy
 // `window.require`-gated pattern used elsewhere in this file for fs/promises — that gate exists
@@ -459,6 +461,7 @@ export class AgentService {
 	private readonly claudeLocation?: string;
 	private readonly onConnectionError: ((error: Error) => void) | undefined;
 	private readonly onVersionInfo?: VersionInfoCallback;
+	private readonly runLedger?: RunLedger;
 	private resolvedCli: ResolvedCliPath | null = null;
 	private customModels: ModelInfo[] = [];
 	private sdkModels: ModelInfo[] = [];
@@ -485,12 +488,27 @@ export class AgentService {
 		claudeLocation?: string;
 		onConnectionError?: (error: Error) => void;
 		onVersionInfo?: VersionInfoCallback;
+		runLedger?: RunLedger;
 	}) {
 		this.auth = opts?.auth ?? {type: 'subscription'};
 		this.localAgentEndpoint = opts?.localAgentEndpoint;
 		this.claudeLocation = opts?.claudeLocation;
 		this.onConnectionError = opts?.onConnectionError;
 		this.onVersionInfo = opts?.onVersionInfo;
+		this.runLedger = opts?.runLedger;
+	}
+
+	/** Record the run `stream` carries in the run ledger. */
+	private record(stream: Query, options: Options, surface: RunSurface | (() => RunSurface), costBaselineUsd?: number): Query {
+		return recordRun(stream, this.runLedger, {
+			surface,
+			model: options.model,
+			resume: options.resume,
+			abortController: options.abortController,
+			costBaselineUsd,
+			unpriced: !!options.model && this.isLocalModel(options.model),
+			cliVersion: () => this.cachedCliVersion,
+		});
 	}
 
 	/**
@@ -937,9 +955,7 @@ export class AgentService {
 			try {
 				await this.ensureConnected();
 
-				const stream = query({
-					prompt: options.prompt,
-					options: this.routeQueryOptions({
+				const queryOptions = this.routeQueryOptions({
 						model: options.model,
 						systemPrompt: options.systemMessage,
 						...(options.plugins ? {plugins: options.plugins} : {}),
@@ -953,8 +969,9 @@ export class AgentService {
 						env: this.buildEnv(options.model),
 						pathToClaudeCodeExecutable: this.resolvedCli?.path,
 						abortController: controller,
-					}, options.app),
-				});
+					}, options.app);
+				// Only the delegation tools use this helper, from inside a chat.
+				const stream = this.record(query({prompt: options.prompt, options: queryOptions}), queryOptions, 'chat');
 
 				const text = await this.collectText(stream);
 				return text || undefined;
@@ -1012,6 +1029,8 @@ export class AgentService {
 		resume?: string;
 		cwd?: string;
 		app?: App;
+		/** What the run ledger files this run under. */
+		surface?: RunSurface;
 		onEvent?: (msg: SDKMessage) => void;
 		abortController?: AbortController;
 		signal?: AbortSignal;
@@ -1025,9 +1044,7 @@ export class AgentService {
 				// value always wins (issue #230, same convention as routeQueryOptions()).
 				const profileDefaults = options.profile ? INLINE_CHAT_PROFILES[options.profile] : undefined;
 
-				const stream = query({
-					prompt: options.prompt,
-					options: this.routeQueryOptions({
+				const queryOptions = this.routeQueryOptions({
 						model: options.model,
 						systemPrompt: options.systemMessage ?? options.systemPrompt,
 						...(options.plugins ? {plugins: options.plugins} : {}),
@@ -1049,8 +1066,8 @@ export class AgentService {
 						...(options.resume ? {resume: options.resume} : {}),
 						...(options.cwd ? {cwd: options.cwd} : {}),
 						abortController: controller,
-					}, options.app),
-				});
+					}, options.app);
+				const stream = this.record(query({prompt: options.prompt, options: queryOptions}), queryOptions, options.surface ?? 'editor');
 
 				let sessionId = '';
 				const textParts: string[] = [];
@@ -1110,6 +1127,8 @@ export class AgentService {
 		queryOptions: Options;
 		/** Vault handle for the the plugin-folder `settings.json` layer (issue #194) — see `routeQueryOptions()`. */
 		app?: App;
+		surface?: RunSurface | (() => RunSurface);
+		costBaselineUsd?: number;
 	}): Query {
 		const routedOptions = this.routeQueryOptions({
 			...options.queryOptions,
@@ -1119,10 +1138,10 @@ export class AgentService {
 			},
 			pathToClaudeCodeExecutable: options.queryOptions.pathToClaudeCodeExecutable ?? this.resolvedCli?.path,
 		}, options.app);
-		const stream = query({
+		const stream = this.record(query({
 			prompt: options.prompt,
 			options: routedOptions,
-		});
+		}), routedOptions, options.surface ?? 'chat', options.costBaselineUsd);
 		// Plugin load diagnostics (issue #269 AC-3): `routeQueryOptions()` only sets
 		// `pluginDelivery: 'initialize'` when the outgoing options carry a non-empty `plugins`
 		// array (see its doc comment) — i.e. exactly the case where a vault-local `_synapse/`

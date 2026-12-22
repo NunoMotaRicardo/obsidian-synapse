@@ -12,6 +12,7 @@ import type {SessionConfig} from '../agentService';
 import type {AgentConfig, SkillInfo} from '../types';
 import {SYNAPSE_FOLDER, getVaultBasePath, getSynapsePluginConfig} from '../vaultPaths';
 import {ensureFolder, scanAgents, scanSkills} from '../configWriter';
+import {formatSpend} from '../runLedger';
 import {buildCurrentAgentLine, buildResilienceHint, buildSelfImproveHint, getAdaptiveTimeout} from '../view/sessionConfig';
 import {resolveModelForAgent} from '../view/sessionConfig';
 import type {TelegramMessage} from './telegramApi';
@@ -265,6 +266,7 @@ export class TelegramBotService {
 				`• /new — Start a fresh session\n` +
 				`• /stop — Stop the current run and drop queued messages\n` +
 				`• /status — Show whether a run is active, the queue, the model and the agent\n` +
+				`• /cost — Show spend today and over the last 7 days\n` +
 				`• /help — Show this help`
 			);
 			return;
@@ -302,6 +304,12 @@ export class TelegramBotService {
 				`Model: ${this.buildBotSessionConfig().model ?? 'default'}`,
 				`Agent: ${this.getDefaultAgentName() ?? 'Auto'}`,
 			].join('\n'));
+			return;
+		}
+
+		if (text === '/cost') {
+			const summary = await this.plugin.runLedger?.summary();
+			await this.sendReply(chatId, threadId, summary ? formatSpend(summary).join('\n') : 'Spend is not available.');
 			return;
 		}
 
@@ -405,6 +413,7 @@ export class TelegramBotService {
 				timeoutMs,
 				...(maxBudgetUsd > 0 ? {maxBudgetUsd} : {}),
 				abortController: entry.abortController,
+				surface: 'telegram',
 				// A run stopped with /stop never returns its session id, so take it early.
 				onEvent: (event) => {
 					if (!cancelled.aborted && event.type === 'system' && event.subtype === 'init') {

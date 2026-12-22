@@ -7,9 +7,11 @@
   factory defaulting to the real `TelegramApi`; see Testing below). `telegramBot.ts`: bridge.
 - A non-empty comma-separated user-ID allowlist is required before connecting. Sender IDs
   are matched as strings against the trimmed entries; unknown or absent senders are silently ignored.
-- One session per chat/topic. Commands: `/start`, `/help`, `/new` (reset), `/stop` and `/status`. Reset, stop and disconnect hard-abort an in-flight SDK query through `abortWithSetTimeoutShim()` so Electron's numeric timer handles cannot trigger the SDK's `.unref()` teardown error.
+- One session per chat/topic. Commands: `/start`, `/help`, `/new` (reset), `/stop`, `/status` and `/cost`. Reset, stop and disconnect hard-abort an in-flight SDK query through `abortWithSetTimeoutShim()` so Electron's numeric timer handles cannot trigger the SDK's `.unref()` teardown error.
   - `/stop` aborts the chat's run and drops its queued messages but keeps the session. The session id
     is also taken from the run's `init` message, so a first run stopped early can still be resumed.
+  - `/cost` reports spend today and over the last 7 days, across all surfaces, from the run ledger
+    (`agent-service.md`). There is no spending cap.
   - `/status` reports whether a run is active, how many messages are queued (including one waiting
     for a free run slot), and the model and agent.
 - **Cancellation.** Each `connect()` attempt owns an `AbortController`; `disconnect()` aborts it, and a

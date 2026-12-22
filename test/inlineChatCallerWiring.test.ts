@@ -69,6 +69,7 @@ describe('searchPanel.ts wiring (#167)', () => {
 			// SearchPanelController composition — same value, controller-relative spelling.
 			expect(body).toMatch(/app: this\.(view\.)?app/);
 			expect(body).toContain('canUseTool: autoApproveReadOnlyTools');
+			expect(body).toContain("surface: 'search'");
 		}
 	});
 

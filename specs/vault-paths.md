@@ -43,6 +43,9 @@ export function getSynapsePluginConfig(app: App): LocalPluginConfig[]
 export function getSynapseSettingsPath(app: App): string
 ```
 
+`getRunLedgerPath(app)` returns the absolute path of `run-ledger.jsonl` in the same plugin folder
+(see "Run ledger" in `agent-service.md`).
+
 ## Design decisions
 
 - **`getVaultBasePath` throws rather than returning `null`.** Synapse is desktop-only (see

@@ -562,6 +562,7 @@ export class SessionSidebarController {
 			runCounters: this.view.view.runCounters,
 		});
 		bg.taskPlanTracker.restore(this.view.view.taskPlanTracker.snapshot());
+		bg.session.surface = 'background';
 
 		// If still streaming, attach background event routing
 		if (bg.isStreaming) {
@@ -678,6 +679,7 @@ export class SessionSidebarController {
 		this.view.view.renderer.clearTaskPanelState();
 
 		this.view.view.currentSession = bg.session;
+		bg.session.surface = 'chat';
 		this.view.view.currentSessionId = bg.sessionId;
 		this.messages = bg.messages;
 		this.view.view.sessionToolGrants = bg.sessionToolGrants;

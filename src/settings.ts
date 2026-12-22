@@ -1,5 +1,6 @@
 import {App, Notice, PluginSettingTab, Setting, type SettingDefinitionItem, TFile, normalizePath} from "obsidian";
 import SynapsePlugin from "./main";
+import {formatSpend} from "./runLedger";
 import {scanAgents, installStarterKit, findInstalledStarterUnits} from "./configWriter";
 import {SEARCH_AGENT_NAME} from "./starterKit";
 import {ConfirmModal} from "./modals";
@@ -680,6 +681,15 @@ export class SynapseSettingTab extends PluginSettingTab {
 						}
 					});
 			});
+
+		new Setting(panel).setName('Spend').setHeading();
+
+		const spend = new Setting(panel)
+			.setName('Recent runs')
+			.setDesc('Loading…');
+		void this.plugin.runLedger?.summary().then(summary => {
+			spend.setDesc(`${formatSpend(summary).join('. ')}. From chat, editor, search and bot runs on this device; the figures are the CLI's estimates.`);
+		});
 
 		new Setting(panel).setName('Chat run guardrails').setHeading();
 

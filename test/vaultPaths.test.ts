@@ -5,6 +5,7 @@ import {
 	getVaultBasePath,
 	getSynapsePluginConfig,
 	getSynapseSettingsPath,
+	getRunLedgerPath,
 } from '../src/vaultPaths';
 
 // ---------------------------------------------------------------------------
@@ -77,5 +78,12 @@ describe('getSynapseSettingsPath', () => {
 	it('propagates getVaultBasePath()\'s throw when there is no basePath', () => {
 		const app = createMockApp('') as unknown as import('obsidian').App;
 		expect(() => getSynapseSettingsPath(app)).toThrow(/\[synapse\]/);
+	});
+});
+
+describe('getRunLedgerPath', () => {
+	it('sits in the plugin folder, next to data.json', () => {
+		const app = createMockApp('C:/mock-vault') as unknown as import('obsidian').App;
+		expect(getRunLedgerPath(app)).toBe('C:/mock-vault/.mock-config-dir/plugins/claude-synapse/run-ledger.jsonl');
 	});
 });

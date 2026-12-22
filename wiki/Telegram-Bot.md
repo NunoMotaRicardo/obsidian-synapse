@@ -31,6 +31,7 @@ Click **Connect**. The bot silently ignores anyone who isn't in **Allowed users*
 | `/new` | Start a fresh session |
 | `/stop` | Stop the current run and drop waiting messages; the conversation is kept |
 | `/status` | Show whether a run is active, how many messages are waiting, and the model and agent |
+| `/cost` | Show what runs cost today and over the last 7 days, across chat, editor, search and the bot |
 | `/help` | Show help |
 
 - Messages in one chat or topic are answered one at a time. At most two chats are worked on at once;

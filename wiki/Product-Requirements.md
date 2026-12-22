@@ -165,6 +165,7 @@ Requirement IDs are stable references for issues and reviews.
 | GR-2 | An optional **Dollar budget (USD)** stops a chat run that reaches it; the step in progress can take it slightly over. |
 | GR-3 | All guardrails default to off. A request timeout is configurable. |
 | GR-4 | The user can stop any run in flight. |
+| GR-5 | Settings show today's and the last 7 days' spend, from a local ledger that holds no prompts, replies, note names or paths. |
 
 ### 6.6 Vault search
 
@@ -226,7 +227,7 @@ Requirement IDs are stable references for issues and reviews.
 |---|---|
 | TG-1 | Users connect a bot with a token (stored securely), a bot identifier, a required allowlist of numeric user IDs, and a default agent. |
 | TG-2 | Messages from anyone outside the allowlist are silently ignored. |
-| TG-3 | Each chat or topic has its own session. `/new` starts fresh, `/stop` cancels the current work, `/status` reports it, and `/help` explains usage. Replies longer than Telegram's limit are split. |
+| TG-3 | Each chat or topic has its own session. `/new` starts fresh, `/stop` cancels the current work, `/status` reports it, `/cost` reports recent spend, and `/help` explains usage. Replies longer than Telegram's limit are split. |
 | TG-4 | Photos, documents, audio, and video are saved to `_synapse/bot-attachments/` and passed to the agent. |
 | TG-5 | Bot sessions run unattended with tool approval bypassed, independent of the global approval setting. The allowlist is the safety boundary. |
 | TG-6 | The bot answers only while Obsidian is running and the bot is connected. It never connects automatically on startup. |
