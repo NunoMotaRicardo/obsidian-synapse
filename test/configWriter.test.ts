@@ -246,6 +246,26 @@ describe('ensureFolder', () => {
 		await ensureFolder(app, 'notes');
 		await expect(ensureFolder(app, 'notes')).resolves.toBeUndefined();
 	});
+
+	it('tolerates another caller creating the same folder at the same time', async () => {
+		const {vault} = createMockApp();
+		// Real folder creation is asynchronous, so both callers can see "missing" first.
+		const create = vault.createFolder.bind(vault);
+		vault.createFolder = async (path: string) => {
+			await Promise.resolve();
+			return create(path);
+		};
+		const app = {vault} as unknown as App;
+		await expect(Promise.all([ensureFolder(app, 'a/b'), ensureFolder(app, 'a/b')])).resolves.toBeDefined();
+	});
+
+	it('still reports other creation failures', async () => {
+		const {vault} = createMockApp();
+		vault.createFolder = async () => {
+			throw new Error('EACCES: permission denied');
+		};
+		await expect(ensureFolder({vault} as unknown as App, 'a')).rejects.toThrow('EACCES');
+	});
 });
 
 // ---------------------------------------------------------------------------

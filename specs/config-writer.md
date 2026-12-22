@@ -63,7 +63,7 @@ The separate `writeSkill` helper serializes frontmatter and creates a new skill 
 | `scanAgents(app, folder)` | — | Reads `_synapse/agents/*.md` → `AgentConfig[]` |
 | `scanSkills(app, folder)` | — | Reads `_synapse/skills/*/SKILL.md` → `SkillInfo[]` |
 | `writeSkill(app, folder, config)` | `SKILL.md` in subfolder | `_synapse/skills/<kebab-name>/SKILL.md` |
-| `ensureFolder(app, path)` | Folder | Creates intermediates |
+| `ensureFolder(app, path)` | Folder | Creates intermediates; tolerates a concurrent creation of the same folder |
 | `persistToolApprovalRules(app, ruleStrings)` | plugin-folder `settings.json` (if absent) | its `permissions.allow` |
 
 ### Rules

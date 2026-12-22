@@ -55,7 +55,7 @@ describe('editorial restyle: config toolbar, gauge & task panel (#210)', () => {
 		it('splits bottom bar into upper config toolbar and lower toolbar with only context gauge and debug toggle', () => {
 			expect(configToolbarSource).toContain('synapse-config-toolbar-lower');
 			expect(configToolbarSource).toMatch(/lowerToolbar\.createDiv\(\{[^}]*synapse-context-indicator/);
-			expect(configToolbarSource).toMatch(/lowerToolbar\.createDiv\(\{[^}]*synapse-debug-toggle/);
+			expect(configToolbarSource).toMatch(/lowerToolbar\.createEl\('button', \{[^}]*synapse-debug-toggle/);
 		});
 
 		it('styles .synapse-toolbar-sep as thin slash dividers', () => {

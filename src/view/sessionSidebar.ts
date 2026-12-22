@@ -188,6 +188,8 @@ export class SessionSidebarController {
 		let startX = 0;
 		let startWidth = 0;
 		let dragging = false;
+		// The document the drag started in: the view can sit in a popout window.
+		let dragDoc: Document | null = null;
 
 		const onMouseMove = (e: MouseEvent) => {
 			if (!dragging) return;
@@ -200,10 +202,10 @@ export class SessionSidebarController {
 
 		const onMouseUp = () => {
 			dragging = false;
-			document.removeEventListener('mousemove', onMouseMove);
-			document.removeEventListener('mouseup', onMouseUp);
+			dragDoc?.removeEventListener('mousemove', onMouseMove);
+			dragDoc?.removeEventListener('mouseup', onMouseUp);
 			this.view.view.splitterEl.removeClass('is-dragging');
-			document.body.removeClass('synapse-no-select');
+			dragDoc?.body.removeClass('synapse-no-select');
 			// Re-render session list once on drag end instead of every mousemove
 			this.renderSessionList();
 		};
@@ -214,14 +216,15 @@ export class SessionSidebarController {
 			startX = e.clientX;
 			startWidth = this.sidebarWidth;
 			this.view.view.splitterEl.addClass('is-dragging');
-			document.body.addClass('synapse-no-select');
-			document.addEventListener('mousemove', onMouseMove);
-			document.addEventListener('mouseup', onMouseUp);
+			dragDoc = this.view.view.splitterEl.doc;
+			dragDoc.body.addClass('synapse-no-select');
+			dragDoc.addEventListener('mousemove', onMouseMove);
+			dragDoc.addEventListener('mouseup', onMouseUp);
 		});
 
 		this.view.view.register(() => {
-			document.removeEventListener('mousemove', onMouseMove);
-			document.removeEventListener('mouseup', onMouseUp);
+			dragDoc?.removeEventListener('mousemove', onMouseMove);
+			dragDoc?.removeEventListener('mouseup', onMouseUp);
 		});
 	}
 
@@ -403,6 +406,8 @@ export class SessionSidebarController {
 		item.addEventListener('click', opts.onClick);
 		item.addEventListener('contextmenu', opts.onContextMenu);
 		item.addEventListener('keydown', (ke: KeyboardEvent) => {
+			// Keys pressed on the row's own Rename/Delete buttons belong to those buttons.
+			if (ke.target !== item) return;
 			if (ke.key === 'Enter' || ke.key === ' ') {
 				ke.preventDefault();
 				opts.onClick();
@@ -544,7 +549,8 @@ export class SessionSidebarController {
 			sessionId: this.view.view.currentSessionId,
 			session: this.view.view.currentSession,
 			messages: [...this.messages],
-			sessionToolGrants: new Set(this.view.view.sessionToolGrants),
+			// Not a copy: the conversation's permission handler holds this same object.
+			sessionToolGrants: this.view.view.sessionToolGrants,
 			isStreaming: this.view.view.isStreaming,
 			streamingContent: this.view.view.streamingContent,
 			streamingReasoning: this.view.view.streamingReasoning,
@@ -654,6 +660,10 @@ export class SessionSidebarController {
 		bg.detach();
 		this.view.view.activeSessions.delete(bg.sessionId);
 
+		// First, because both reset the reasoning text and plan that are restored below.
+		this.view.view.renderer.clearReasoningState();
+		this.view.view.renderer.clearTaskPanelState();
+
 		this.view.view.currentSession = bg.session;
 		this.view.view.currentSessionId = bg.sessionId;
 		this.messages = bg.messages;
@@ -674,8 +684,6 @@ export class SessionSidebarController {
 		this.view.view.streamingWrapperEl = null;
 		this.view.view.toolCallsContainer = null;
 		this.view.view.activeToolCalls.clear();
-		this.view.view.renderer.clearReasoningState();
-		this.view.view.renderer.clearTaskPanelState();
 
 		// Re-attach foreground event routing — from this statement on, `handleSessionEvent()`
 		// is the only listener for this `Session`, so nothing after this point can land in a
@@ -749,6 +757,13 @@ export class SessionSidebarController {
 		// ── Save current session to background (if streaming, keep it alive) ──
 		if (this.view.view.currentSession && this.view.view.currentSessionId) {
 			this.saveCurrentToBackground();
+		} else {
+			// Without an id it cannot be kept in the background, so stop it. The stale id is
+			// dropped too, so nothing sent while the next one loads can resume it.
+			this.view.view.unsubscribeEvents();
+			void this.view.view.currentSession?.disconnect().catch(() => {});
+			this.view.view.currentSession = null;
+			this.view.view.currentSessionId = null;
 		}
 
 		// Clear UI for the new session
@@ -946,7 +961,7 @@ export class SessionSidebarController {
 		menu.addItem(item => item
 			.setTitle('Delete')
 			.setIcon('trash-2')
-			.onClick(() => void this.deleteSessionById(sessionId)));
+			.onClick(() => this.confirmDeleteSession(sessionId)));
 
 		menu.showAtMouseEvent(e);
 	}

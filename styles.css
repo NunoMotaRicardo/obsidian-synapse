@@ -1944,10 +1944,6 @@
 	font-weight: 600;
 }
 
-.synapse-debug-checkbox {
-	display: none;
-}
-
 /* Hide diagnostic details when debug is disabled, while retaining task plans. */
 .synapse-hide-debug .synapse-tool-call,
 .synapse-hide-debug .synapse-compaction-block,
@@ -3100,3 +3096,107 @@ body.synapse-no-select {
 	font-family: var(--font-monospace);
 	color: var(--text-faint);
 }
+
+/* ── Real buttons that keep a text/row look ───────────────────── */
+
+/* Element + class selectors, to outrank Obsidian's native button styling. */
+.synapse-root button.synapse-tab {
+	height: auto;
+	margin: 0;
+	padding: 3px 0;
+	border: none;
+	border-bottom: 1px solid transparent;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+	font-family: inherit;
+	font-size: 10.5px;
+	font-weight: 500;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	color: var(--text-faint);
+}
+
+.synapse-root button.synapse-tab:hover {
+	color: var(--interactive-accent);
+	border-bottom-color: var(--interactive-accent);
+}
+
+.synapse-root button.synapse-tab.is-active {
+	color: var(--text-normal);
+	border-bottom-color: var(--synapse-rule-heavy);
+}
+
+.synapse-root button.synapse-search-result-name {
+	height: auto;
+	margin: 0;
+	padding: 0;
+	border: none;
+	border-bottom: 1px solid transparent;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+	font-family: var(--font-interface);
+	font-size: 13.5px;
+	font-weight: 500;
+	color: var(--text-normal);
+	text-align: left;
+	white-space: normal;
+}
+
+.synapse-root button.synapse-search-result-name:hover {
+	color: var(--interactive-accent);
+	border-bottom-color: var(--interactive-accent);
+}
+
+.synapse-root button.synapse-attachment-remove {
+	height: auto;
+	margin: 0 0 0 2px;
+	padding: 0;
+	border: none;
+	background: transparent;
+	box-shadow: none;
+	color: inherit;
+}
+
+.synapse-root button.synapse-attachment-remove:hover,
+.synapse-root button.synapse-attachment-remove:focus-visible {
+	opacity: 1;
+	color: var(--text-error, var(--interactive-accent));
+}
+
+.synapse-scope-modal button.synapse-scope-toggle,
+.synapse-scope-modal button.synapse-scope-pick {
+	height: auto;
+	margin: 0;
+	padding: 0;
+	border: none;
+	background: transparent;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.synapse-scope-modal button.synapse-scope-toggle {
+	height: 16px;
+	color: var(--text-muted);
+}
+
+.synapse-scope-modal button.synapse-scope-pick {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	justify-content: flex-start;
+	gap: 6px;
+	font: inherit;
+	color: inherit;
+}
+
+.synapse-root button.synapse-tab:focus-visible,
+.synapse-root button.synapse-search-result-name:focus-visible,
+.synapse-root button.synapse-attachment-remove:focus-visible,
+.synapse-scope-modal button.synapse-scope-toggle:focus-visible,
+.synapse-scope-modal button.synapse-scope-pick:focus-visible {
+	outline: 1px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+

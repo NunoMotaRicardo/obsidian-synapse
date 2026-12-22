@@ -1,4 +1,4 @@
-import {Editor, EventRef, MarkdownView, Menu, Notice, TFile, TFolder, normalizePath} from 'obsidian';
+import {Editor, EventRef, MarkdownView, editorInfoField, Menu, Notice, TFile, TFolder, normalizePath} from 'obsidian';
 import type {EditorView} from '@codemirror/view';
 import SynapsePlugin, {SYNAPSE_ICON_ID} from '../main';
 import type {PermissionHandler, SdkPluginConfig} from '../agentService';
@@ -69,7 +69,7 @@ export function registerEditorMenu(plugin: SynapsePlugin): void {
 					item.setTitle('Claude Synapse')
 						.setIcon(SYNAPSE_ICON_ID);
 					const submenu: Menu = (item as unknown as {setSubmenu: () => Menu}).setSubmenu();
-					buildEditorImageMenu(submenu, plugin, imageResult.file, imageResult.embed);
+					buildEditorImageMenu(submenu, plugin, imageResult.file, imageResult.target);
 				});
 			}
 		}),
@@ -407,6 +407,59 @@ const WIKILINK_IMAGE_RE = new RegExp(`!\\[\\[([^\\]|]+\\.(?:${IMAGE_EXT_PATTERN}
 /** Regex for standard markdown image embed: ![alt](path.ext) */
 const MARKDOWN_IMAGE_RE = new RegExp(`!\\[[^\\]]*\\]\\(([^)]+\\.(?:${IMAGE_EXT_PATTERN}))\\)`, 'i');
 
+/* ── Applying late results ────────────────────────────────────── */
+
+/**
+ * A range of a note as it was when a request started. The editor view outlives the note
+ * (opening another file reuses it), so the offsets alone do not identify the target.
+ */
+interface NoteRange {
+	view: EditorView;
+	file: TFile | null;
+	from: number;
+	to: number;
+	original: string;
+	/** Set when the whole note must be unchanged: an insert point has no text of its own to compare. */
+	doc?: string;
+}
+
+function fileInView(view: EditorView): TFile | null {
+	return view.state.field(editorInfoField, false)?.file ?? null;
+}
+
+function captureRange(view: EditorView, from: number, to: number): NoteRange {
+	return {view, file: fileInView(view), from, to, original: view.state.sliceDoc(from, to)};
+}
+
+/**
+ * Dispatch `change` only while the captured range is still the same text of the same,
+ * still open note; otherwise put `result` on the clipboard so it is not lost.
+ * Returns whether the note was changed.
+ */
+async function applyOrCopy(
+	target: NoteRange,
+	result: string,
+	change: () => {from: number; to?: number; insert: string},
+): Promise<boolean> {
+	const {view, file, from, to, original, doc} = target;
+	const intact = view.dom.isConnected
+		&& fileInView(view) === file
+		&& (doc !== undefined
+			? view.state.doc.toString() === doc
+			: view.state.doc.length >= to && view.state.sliceDoc(from, to) === original);
+	if (intact) {
+		view.dispatch({changes: change()});
+		return true;
+	}
+	try {
+		await navigator.clipboard.writeText(result);
+		new Notice('Synapse: the note changed in the meantime, so the result was copied to your clipboard instead.');
+	} catch {
+		new Notice('Synapse: the note changed in the meantime and the result could not be applied or copied.');
+	}
+	return false;
+}
+
 /**
  * Check whether the cursor line contains an image embed and resolve the
  * referenced file. Returns the resolved TFile or null.
@@ -414,7 +467,7 @@ const MARKDOWN_IMAGE_RE = new RegExp(`!\\[[^\\]]*\\]\\(([^)]+\\.(?:${IMAGE_EXT_P
 function resolveImageEmbedOnLine(
 	plugin: SynapsePlugin,
 	view: EditorView,
-): {file: TFile; embed: {from: number; to: number}} | null {
+): {file: TFile; target: NoteRange} | null {
 	const sel = view.state.selection.main;
 	const line = view.state.doc.lineAt(sel.head);
 	const lineText = line.text;
@@ -442,7 +495,7 @@ function resolveImageEmbedOnLine(
 	if (!resolved || !IMAGE_EXTENSIONS.has(resolved.extension.toLowerCase())) return null;
 	return {
 		file: resolved,
-		embed: {from: line.from + matchFrom, to: line.from + matchFrom + matchLength},
+		target: captureRange(view, line.from + matchFrom, line.from + matchFrom + matchLength),
 	};
 }
 
@@ -450,7 +503,7 @@ function resolveImageEmbedOnLine(
  * Populate a menu with image-specific Synapse actions for editor context menu.
  * Shown when the cursor is on a line containing an image embed.
  */
-function buildEditorImageMenu(menu: Menu, plugin: SynapsePlugin, file: TFile, embed: {from: number; to: number}): void {
+function buildEditorImageMenu(menu: Menu, plugin: SynapsePlugin, file: TFile, embed: NoteRange): void {
 	menu.addItem((item) =>
 		item.setTitle('Extract text below')
 			.setIcon('arrow-down-to-line')
@@ -469,7 +522,7 @@ function buildEditorImageMenu(menu: Menu, plugin: SynapsePlugin, file: TFile, em
 }
 
 /** "Ask about image" — user enters a free-form prompt about the image. */
-function showAskAboutImageModal(plugin: SynapsePlugin, file: TFile, embedHint?: {from: number; to: number}): void {
+function showAskAboutImageModal(plugin: SynapsePlugin, file: TFile, embedHint?: NoteRange): void {
 	promptModal(plugin.app, {
 		title: 'Ask about image',
 		description: `Ask a question about ${file.name}:`,
@@ -481,12 +534,11 @@ function showAskAboutImageModal(plugin: SynapsePlugin, file: TFile, embedHint?: 
 }
 
 /** Send a user prompt about an image and insert the response below the embed. */
-async function askAboutImage(plugin: SynapsePlugin, file: TFile, userPrompt: string, embedHint?: {from: number; to: number}): Promise<void> {
+async function askAboutImage(plugin: SynapsePlugin, file: TFile, userPrompt: string, embedHint?: NoteRange): Promise<void> {
 	if (!plugin.agentService) { new Notice('Synapse is not configured.'); return; }
 
-	const ctx = getActiveEditorAndEmbed(plugin, file, embedHint);
-	if (!ctx) return;
-	const {cmView, embed} = ctx;
+	const target = getEmbedTarget(plugin, file, embedHint);
+	if (!target) return;
 
 	const absPath = getAbsolutePath(plugin, file);
 	const notice = new Notice('Synapse: asking about image…', 0);
@@ -507,9 +559,9 @@ async function askAboutImage(plugin: SynapsePlugin, file: TFile, userPrompt: str
 		const raw = result?.trim() ?? null;
 		if (!raw) { notice.hide(); new Notice('Synapse: no response.'); return; }
 
-		insertBelowEmbed(cmView, embed, raw);
+		const applied = await insertBelowEmbed(target, raw);
 		notice.hide();
-		new Notice('Synapse: response inserted.');
+		if (applied) new Notice('Synapse: response inserted.');
 	} catch (e) {
 		notice.hide();
 		showErrorNotice(e);
@@ -593,11 +645,11 @@ async function extractImageContent(plugin: SynapsePlugin, file: TFile): Promise<
 function findImageEmbed(view: EditorView, file: TFile): {from: number; to: number} | null {
 	const doc = view.state.doc.toString();
 
-	// Try wikilink: ![[filename]] or ![[path/filename]]
+	// Try wikilink: ![[filename]] or ![[path/filename]]. Never the bare basename:
+	// `![[name]]` transcludes the note of that name, not the image.
 	const wikiPatterns = [
 		`![[${file.path}]]`,
 		`![[${file.name}]]`,
-		`![[${file.basename}]]`,
 	];
 	for (const pattern of wikiPatterns) {
 		const idx = doc.indexOf(pattern);
@@ -606,7 +658,7 @@ function findImageEmbed(view: EditorView, file: TFile): {from: number; to: numbe
 
 	// Try wikilink with alt text: ![[filename|alt]]
 	const wikiAltRegex = new RegExp(
-		`!\\[\\[(?:${escapeRegex(file.path)}|${escapeRegex(file.name)}|${escapeRegex(file.basename)})\\|[^\\]]*\\]\\]`
+		`!\\[\\[(?:${escapeRegex(file.path)}|${escapeRegex(file.name)})\\|[^\\]]*\\]\\]`
 	);
 	const wikiAltMatch = wikiAltRegex.exec(doc);
 	if (wikiAltMatch) return {from: wikiAltMatch.index, to: wikiAltMatch.index + wikiAltMatch[0].length};
@@ -627,14 +679,11 @@ function escapeRegex(s: string): string {
 }
 
 /**
- * Resolve the active EditorView and the embed range for `file`.
- * Returns `null` and shows an appropriate Notice when either is unavailable.
+ * The embed of `file` to act on: the one the context menu was opened on, else the first
+ * one in the active note. Returns `null` and shows a Notice when there is none.
  */
-function getActiveEditorAndEmbed(
-	plugin: SynapsePlugin,
-	file: TFile,
-	embedHint?: {from: number; to: number},
-): {cmView: EditorView; embed: {from: number; to: number}} | null {
+function getEmbedTarget(plugin: SynapsePlugin, file: TFile, embedHint?: NoteRange): NoteRange | null {
+	if (embedHint) return embedHint;
 	const activeView = plugin.app.workspace.getActiveViewOfType(MarkdownView);
 	if (!activeView) {
 		new Notice('Synapse: open a note that contains this image first.');
@@ -643,34 +692,32 @@ function getActiveEditorAndEmbed(
 	const cmView = getCmView(activeView);
 	if (!cmView) return null;
 
-	const embed = embedHint ?? findImageEmbed(cmView, file);
+	const embed = findImageEmbed(cmView, file);
 	if (!embed) {
 		new Notice(`Claude Synapse: could not find a reference to "${file.name}" in the active note.`);
 		return null;
 	}
-	return {cmView, embed};
+	return captureRange(cmView, embed.from, embed.to);
 }
 
-/** Insert `text` on a new paragraph after the line that contains `embed`. */
-function insertBelowEmbed(cmView: EditorView, embed: {from: number; to: number}, text: string): void {
-	const line = cmView.state.doc.lineAt(embed.to);
-	cmView.dispatch({changes: {from: line.to, insert: '\n\n' + text}});
+/** Insert `text` on a new paragraph after the line that contains the embed. */
+function insertBelowEmbed(target: NoteRange, text: string): Promise<boolean> {
+	return applyOrCopy(target, text, () => ({from: target.view.state.doc.lineAt(target.to).to, insert: '\n\n' + text}));
 }
 
 /** Extract image content and insert it below the embed in the active note. */
-async function extractAndInsertBelow(plugin: SynapsePlugin, file: TFile, embedHint?: {from: number; to: number}): Promise<void> {
-	const ctx = getActiveEditorAndEmbed(plugin, file, embedHint);
-	if (!ctx) return;
-	const {cmView, embed} = ctx;
+async function extractAndInsertBelow(plugin: SynapsePlugin, file: TFile, embedHint?: NoteRange): Promise<void> {
+	const target = getEmbedTarget(plugin, file, embedHint);
+	if (!target) return;
 
 	const notice = new Notice('Synapse: extracting image content…', 0);
 	try {
 		const content = await extractImageContent(plugin, file);
 		if (!content) { notice.hide(); new Notice('Synapse: no content extracted.'); return; }
 
-		insertBelowEmbed(cmView, embed, content);
+		const applied = await insertBelowEmbed(target, content);
 		notice.hide();
-		new Notice('Synapse: extracted content inserted.');
+		if (applied) new Notice('Synapse: extracted content inserted.');
 	} catch (e) {
 		notice.hide();
 		showErrorNotice(e);
@@ -679,20 +726,17 @@ async function extractAndInsertBelow(plugin: SynapsePlugin, file: TFile, embedHi
 
 /** Extract image content and replace the embed in the active note. */
 async function extractAndReplace(plugin: SynapsePlugin, file: TFile): Promise<void> {
-	const ctx = getActiveEditorAndEmbed(plugin, file);
-	if (!ctx) return;
-	const {cmView, embed} = ctx;
+	const target = getEmbedTarget(plugin, file);
+	if (!target) return;
 
 	const notice = new Notice('Synapse: extracting image content…', 0);
 	try {
 		const content = await extractImageContent(plugin, file);
 		if (!content) { notice.hide(); new Notice('Synapse: no content extracted.'); return; }
 
-		cmView.dispatch({
-			changes: {from: embed.from, to: embed.to, insert: content},
-		});
+		const applied = await applyOrCopy(target, content, () => ({from: target.from, to: target.to, insert: content}));
 		notice.hide();
-		new Notice('Synapse: image replaced with extracted content.');
+		if (applied) new Notice('Synapse: image replaced with extracted content.');
 	} catch (e) {
 		notice.hide();
 		showErrorNotice(e);
@@ -700,10 +744,9 @@ async function extractAndReplace(plugin: SynapsePlugin, file: TFile): Promise<vo
 }
 
 /** Convert an image to a Mermaid diagram and insert it below the embed in the active note. */
-async function convertToMermaidBelow(plugin: SynapsePlugin, file: TFile, embedHint?: {from: number; to: number}): Promise<void> {
-	const ctx = getActiveEditorAndEmbed(plugin, file, embedHint);
-	if (!ctx) return;
-	const {cmView, embed} = ctx;
+async function convertToMermaidBelow(plugin: SynapsePlugin, file: TFile, embedHint?: NoteRange): Promise<void> {
+	const target = getEmbedTarget(plugin, file, embedHint);
+	if (!target) return;
 
 	if (!plugin.agentService) { new Notice('Synapse is not configured.'); return; }
 
@@ -750,9 +793,9 @@ async function convertToMermaidBelow(plugin: SynapsePlugin, file: TFile, embedHi
 			mermaid = '```mermaid\n' + raw + '\n```';
 		}
 
-		insertBelowEmbed(cmView, embed, mermaid);
+		const applied = await insertBelowEmbed(target, mermaid);
 		notice.hide();
-		new Notice('Synapse: Mermaid diagram inserted.');
+		if (applied) new Notice('Synapse: Mermaid diagram inserted.');
 	} catch (e) {
 		notice.hide();
 		showErrorNotice(e);
@@ -793,9 +836,9 @@ function stripMarkers(text: string): string {
 export function showEditOrInsertModal(plugin: SynapsePlugin, view: EditorView): void {
 	const sel = view.state.selection.main;
 	const mode: 'edit' | 'insert' = sel.empty ? 'insert' : 'edit';
-	const from = sel.from;
-	const to = sel.to;
 	const doc = view.state.doc.toString();
+	const range = captureRange(view, sel.from, sel.to);
+	const target = mode === 'insert' ? {...range, doc} : range;
 
 	promptModal(plugin.app, {
 		title: mode === 'edit' ? 'Edit with Synapse' : 'Insert with Synapse',
@@ -809,27 +852,25 @@ export function showEditOrInsertModal(plugin: SynapsePlugin, view: EditorView): 
 		goLabel: mode === 'edit' ? 'Edit' : 'Insert',
 		requiredNotice: 'Please enter instructions.',
 		multiline: true,
-		onSubmit: (instructions) => void runEditOrInsert(plugin, view, {mode, from, to, doc}, instructions),
+		onSubmit: (instructions) => void runEditOrInsert(plugin, {mode, doc, target}, instructions),
 	});
 }
 
 interface EditOrInsertContext {
 	mode: 'edit' | 'insert';
-	from: number;
-	to: number;
 	/** Full note text captured when the modal opened. */
 	doc: string;
+	target: NoteRange;
 }
 
 async function runEditOrInsert(
 	plugin: SynapsePlugin,
-	view: EditorView,
 	ctx: EditOrInsertContext,
 	instructions: string,
 ): Promise<void> {
 	if (!plugin.agentService) { new Notice('Synapse is not configured.'); return; }
-	const {mode, from, to, doc} = ctx;
-	const original = doc.slice(from, to);
+	const {mode, doc, target} = ctx;
+	const {from, to, original} = target;
 
 	const marked = mode === 'edit'
 		? doc.slice(0, from) + SELECTION_START + original + SELECTION_END + doc.slice(to)
@@ -867,29 +908,11 @@ async function runEditOrInsert(
 		const cleaned = text ? stripMarkers(text).trim() : '';
 		if (!cleaned) { notice.hide(); new Notice('Synapse: no response.'); return; }
 
-		// Only apply when the target range is still valid.
-		const current = view.state.doc;
-		const stillValid = mode === 'edit'
-			? current.length >= to && view.state.sliceDoc(from, to) === original
-			: current.toString() === doc;
-		if (!stillValid) {
-			notice.hide();
-			try {
-				await navigator.clipboard.writeText(cleaned);
-				new Notice('Synapse: the note changed while editing, so the result was copied to your clipboard instead.');
-			} catch {
-				new Notice('Synapse: the note changed while editing and the result could not be applied or copied.');
-			}
-			return;
-		}
-
-		if (mode === 'edit') {
-			const lead = /^\s*/.exec(original)?.[0] ?? '';
-			const trail = original.trim() ? (/\s*$/.exec(original)?.[0] ?? '') : '';
-			view.dispatch({changes: {from, to, insert: lead + cleaned + trail}});
-		} else {
-			view.dispatch({changes: {from, insert: cleaned}});
-		}
+		const lead = /^\s*/.exec(original)?.[0] ?? '';
+		const trail = original.trim() ? (/\s*$/.exec(original)?.[0] ?? '') : '';
+		await applyOrCopy(target, cleaned, () => mode === 'edit'
+			? {from, to, insert: lead + cleaned + trail}
+			: {from, insert: cleaned});
 		notice.hide();
 	} catch (e) {
 		notice.hide();
