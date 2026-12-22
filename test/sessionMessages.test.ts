@@ -136,6 +136,15 @@ describe('run limits reported by the SDK', () => {
 		expect(run.of('assistant.run_result')[0]!.limit).toBe(limit);
 	});
 
+	it.each([undefined, new Error('Claude Code returned an error result')])('reports a stopped run as ended, not failed (then throws: %s)', async (throwAfter) => {
+		const run = runSession([assistant('m1', text('a')), result('error_during_execution')], {throwAfter});
+		run.session.on('assistant.turn_start', () => void run.session.abort());
+		await run.done;
+
+		expect(run.of('session.error')).toHaveLength(0);
+		expect(run.of('session.idle')).toEqual([{stopped: true}]);
+	});
+
 	it('marks a cost that cannot be told apart from the conversation total', async () => {
 		const unknown = runSession([result('success')], {config: {resume: 'old'}, cliVersion: '2.1.300'});
 		const seeded = runSession([result('success')], {config: {resume: 'old'}, cliVersion: '2.1.300', baseline: 0.1});

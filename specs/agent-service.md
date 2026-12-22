@@ -437,6 +437,9 @@ step in progress). Queries routed to the local endpoint never carry it, and repo
 CLI's dollar figure for them is not what they cost. The turn and token thresholds (`chat-view.md`) stay plugin-side, fed by
 `assistant.turn_start` and `assistant.usage`.
 
+A run ended by `abort()` dispatches `session.idle` with `stopped: true` and no `session.error`, even
+though the CLI answers the interrupt with an `error_during_execution` result.
+
 A result of subtype `error_max_budget_usd` or `error_max_turns` dispatches `session.error` with
 `limit: 'budget' | 'turns'` and a complete message to show as is. If the SDK then also throws,
 `send()` resolves without a second `session.error`.
