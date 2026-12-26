@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
 ### Added
 - Chat: press **Enter** while Claude is working to add a message to the run. Claude reads it at its next step without stopping.
 - Telegram bot: `/stop` ends the current run and drops queued messages, and `/status` shows the run, queue, model and agent.
