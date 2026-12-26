@@ -548,6 +548,22 @@ and built in `buildUI()` via `controller.build(parent)`.
   empty (aborted queries), and `onOpen()` deletes any legacy `''`-keyed entry left by older
   builds.
 
+## Messages sent while Claude works
+
+`handleSend()` during a streaming turn goes to `handleSteer()`, which calls `Session.steer()`
+(see `agent-service.md`). The message carries the staged attachments only: the run already has the
+context note, scope and folder context. A run cannot gain directory access after it starts, so an
+attachment outside what it can already read (including a pasted image) is refused with a notice.
+Slash commands are refused too, and the composer keeps its text whenever a message is not taken.
+
+- Until the CLI reads it, the message shows as **Queued** above the composer (`.synapse-steer-bar`).
+- On `user.message_delivered` the current answer is finalized, the message is added below it and a
+  new answer starts. `BackgroundSession` does the same on its model.
+- On `user.messages_dropped` (stop, error, limit) a foreground conversation puts the text and
+  attachments back in the composer; a background one records the text in an info message.
+
+The send button stays **Stop** while streaming.
+
 ## Switching conversations or stopping while a turn is starting
 
 The conversation's grant set object (see "In-memory tool-approval grants") also identifies the

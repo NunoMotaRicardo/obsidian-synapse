@@ -100,6 +100,10 @@ export class ChatRendererController {
 			timestamp: Date.now(),
 			attachments: allAttachments.length > 0 ? allAttachments : undefined,
 		};
+		this.showUserMessage(msg);
+	}
+
+	showUserMessage(msg: ChatMessage): void {
 		this.view.view.messages.push(msg);
 		void this.renderMessageBubble(msg);
 		this.view.scrollToBottom();
@@ -509,7 +513,8 @@ export class ChatRendererController {
 		this.view.scrollToBottom();
 	}
 
-	finalizeStreamingMessage(): void {
+	/** `continues`: the run goes on in a new bubble, so an empty body is not a missing answer. */
+	finalizeStreamingMessage(options?: {continues?: boolean}): void {
 		// Always remove any lingering thinking/processing indicator
 		this.removeProcessingIndicator();
 		if (this.view.view.streamingReasoning && !this.view.view.reasoningComplete) {
@@ -538,12 +543,22 @@ export class ChatRendererController {
 		} else if (this.view.view.streamingBodyEl && !this.view.view.streamingContent && !this.view.view.streamingReasoning) {
 			// No text was streamed — show a subtle fallback
 			this.view.view.streamingBodyEl.empty();
-			this.view.view.streamingBodyEl.createDiv({
-				cls: 'synapse-thinking synapse-cancelled',
-				text: 'No response',
-			});
+			if (!options?.continues) {
+				this.view.view.streamingBodyEl.createDiv({
+					cls: 'synapse-thinking synapse-cancelled',
+					text: 'No response',
+				});
+			}
 		}
 		this.view.view.lastFullRenderLen = 0;
+
+		const wrapper = this.view.view.streamingWrapperEl;
+		if (options?.continues && wrapper && !this.view.view.streamingContent && !this.view.view.streamingReasoning
+			&& !this.view.view.toolCallsContainer?.hasClass('synapse-tool-calls-has-task-panel')) {
+			// `wrapper` is the body; the bubble around it follows its speaker label.
+			wrapper.parentElement?.addClass('synapse-tools-only');
+			wrapper.parentElement?.previousElementSibling?.addClass('synapse-tools-only');
+		}
 
 		// Render metadata footer
 		this.renderMessageMetadata();
@@ -834,6 +849,10 @@ export class ChatRendererController {
 	}
 
 	updateSendButton(): void {
+		this.view.view.inputEl?.setAttribute('placeholder', this.view.view.isStreaming
+			? 'Add a message while Claude works...'
+			: 'Ask or paste something to work on...');
+		this.view.view.renderPendingSteers?.();
 		this.view.view.sendBtn.empty();
 		if (this.view.view.isStreaming) {
 			setIcon(this.view.view.sendBtn, 'square');

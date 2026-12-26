@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Chat: press **Enter** while Claude is working to add a message to the run. Claude reads it at its next step without stopping.
 - Telegram bot: `/stop` ends the current run and drops queued messages, and `/status` shows the run, queue, model and agent.
 - Telegram bot: optional **Spend cap per message** setting (default 0, no limit).
 - A notice when a background conversation finishes or fails, with its cost when known.

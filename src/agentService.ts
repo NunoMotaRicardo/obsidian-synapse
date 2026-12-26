@@ -1123,7 +1123,7 @@ export class AgentService {
 	 * Used by the chat panel for streaming UI updates.
 	 */
 	createQuery(options: {
-		prompt: string;
+		prompt: string | AsyncIterable<SDKUserMessage>;
 		queryOptions: Options;
 		/** Vault handle for the the plugin-folder `settings.json` layer (issue #194) — see `routeQueryOptions()`. */
 		app?: App;

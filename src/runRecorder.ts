@@ -74,6 +74,23 @@ function statusOf(result: ResultMessage, stopped: boolean): RunStatus {
 	return result.is_error ? 'error' : 'success';
 }
 
+/** The later result, with the earlier ones' tokens and turns: its cost is already cumulative. */
+function addResult(before: ResultMessage | undefined, after: ResultMessage): ResultMessage {
+	if (!before) return after;
+	const a = before.usage, b = after.usage;
+	return {
+		...after,
+		num_turns: before.num_turns + after.num_turns,
+		usage: a && b ? {
+			...b,
+			input_tokens: a.input_tokens + b.input_tokens,
+			output_tokens: a.output_tokens + b.output_tokens,
+			cache_read_input_tokens: (a.cache_read_input_tokens ?? 0) + (b.cache_read_input_tokens ?? 0),
+			cache_creation_input_tokens: (a.cache_creation_input_tokens ?? 0) + (b.cache_creation_input_tokens ?? 0),
+		} : b ?? a,
+	};
+}
+
 /**
  * Observe `stream` in place (the `Query` keeps its control methods). Recording is never awaited
  * and its failures never reach the consumer.
@@ -83,9 +100,9 @@ export function recordRun(stream: Query, ledger: RunLedger | undefined, context:
 	let interrupted = false;
 	if (stream.interrupt) {
 		const interrupt = stream.interrupt.bind(stream);
-		stream.interrupt = () => {
+		stream.interrupt = (...args: unknown[]) => {
 			interrupted = true;
-			return interrupt();
+			return (interrupt as (...a: unknown[]) => ReturnType<Query['interrupt']>)(...args);
 		};
 	}
 	const iterate = stream[Symbol.asyncIterator].bind(stream);
@@ -95,10 +112,10 @@ export function recordRun(stream: Query, ledger: RunLedger | undefined, context:
 		let sessionId = context.resume;
 		let model = context.model;
 		let started = false;
-		let recorded = false;
+		// A run with mid-run messages can end in several results.
+		let total: ResultMessage | undefined;
 		const stopped = () => interrupted || !!context.abortController?.signal.aborted;
 		const record = (result: ResultMessage | undefined, status: RunStatus) => {
-			recorded = true;
 			const id = sessionId;
 			const final = {...context, model};
 			const failed = (e: unknown) => debugTrace('[synapse] run ledger:', e);
@@ -113,12 +130,13 @@ export function recordRun(stream: Query, ledger: RunLedger | undefined, context:
 				started = true;
 				if ('session_id' in msg && typeof msg.session_id === 'string' && msg.session_id) sessionId = msg.session_id;
 				if (msg.type === 'system' && msg.subtype === 'init' && msg.model) model = msg.model;
-				if (msg.type === 'result' && !recorded) record(msg, statusOf(msg, stopped()));
+				if (msg.type === 'result') total = addResult(total, msg);
 				yield msg;
 			}
 		} finally {
 			// Stopped or broken off before a result: it still ran, and may have cost money.
-			if (started && !recorded) record(undefined, stopped() ? 'stopped' : 'error');
+			if (total) record(total, statusOf(total, stopped()));
+			else if (started) record(undefined, stopped() ? 'stopped' : 'error');
 		}
 	} as Query[typeof Symbol.asyncIterator];
 	return stream;

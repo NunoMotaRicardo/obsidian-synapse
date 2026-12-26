@@ -178,3 +178,30 @@ describe('BackgroundSession — attach/detach idempotence', () => {
 		expect(bg.streamingContent).toBe(''); // handler no longer registered — event has no effect
 	});
 });
+
+describe('BackgroundSession — messages sent mid-run', () => {
+	const message = {id: 'u1', role: 'user' as const, content: 'also this', timestamp: 0};
+	const attached = () => {
+		const fake = fakeSession();
+		const bg = makeBackgroundSession(fake.session);
+		bg.attach({onIdle: () => {}, onError: () => {}, onRunResult: () => {}});
+		return {...fake, bg};
+	};
+
+	it('places a delivered message after the answer so far and keeps streaming', () => {
+		const {bg, fire} = attached();
+		fire('assistant.message_delta', {content: 'Before.', deltaContent: 'Before.'});
+		fire('user.message_delivered', {message});
+
+		expect(bg.messages.map(m => [m.role, m.content])).toEqual([['assistant', 'Before.'], ['user', 'also this']]);
+		expect(bg.streamingContent).toBe('');
+		expect(bg.isStreaming).toBe(true);
+	});
+
+	it('records what was never read', () => {
+		const {bg, fire} = attached();
+		fire('user.messages_dropped', {messages: [message]});
+
+		expect(bg.messages.map(m => [m.role, m.content])).toEqual([['info', 'Claude did not read: also this']]);
+	});
+});

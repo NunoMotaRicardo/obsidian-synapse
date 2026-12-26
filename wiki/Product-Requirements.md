@@ -126,7 +126,7 @@ Requirement IDs are stable references for issues and reviews.
 | ID | Requirement |
 |---|---|
 | CH-1 | The panel opens from the ribbon icon or **Open chat**, in the right sidebar, with **Chat** and **Search** tabs and a session list. |
-| CH-2 | Responses stream with full Markdown rendering. **Enter** sends, **Shift+Enter** adds a line. |
+| CH-2 | Responses stream with full Markdown rendering. **Enter** sends, **Shift+Enter** adds a line. While Claude is working, **Enter** adds the message to the run: it shows as **Queued** until Claude reads it at its next step, and returns to the composer if the run ends first. |
 | CH-3 | The conversation's context note or the selection is included with each message, and a context line above the input shows the note, agent, and model. |
 | CH-4 | A new conversation starts at the vault root with the active note as context. After it starts, its working directory, context note, and scope change only when the user changes them, and they are restored when the conversation is reopened. |
 | CH-5 | **Scope** limits which files and folders the assistant can see. |

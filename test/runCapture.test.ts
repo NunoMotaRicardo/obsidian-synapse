@@ -68,6 +68,17 @@ describe('run capture', () => {
 		expect(JSON.stringify(entries)).not.toContain('secret');
 	});
 
+	it('records one entry for a run that ends in two results', async () => {
+		sdk.messages = [init, result({num_turns: 1, total_cost_usd: 0.2}), result()];
+		await drain(service.createQuery({prompt: 'p', queryOptions: {}}));
+
+		expect(entries).toHaveLength(1);
+		expect(entries[0]).toMatchObject({
+			costUsd: 0.5, turns: 3,
+			inputTokens: 20, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 80,
+		});
+	});
+
 	it('reads the surface when the run ends', async () => {
 		let surface: 'chat' | 'background' = 'chat';
 		const stream = service.createQuery({prompt: 'p', queryOptions: {}, surface: () => surface});
