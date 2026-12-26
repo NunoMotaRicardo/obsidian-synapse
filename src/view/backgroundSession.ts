@@ -183,6 +183,16 @@ export class BackgroundSession {
 				callbacks.onError();
 				if (!data.stopped) this.report(callbacks, data.limit ? 'limit' : 'failed');
 			}),
+			on('user.message_delivered', (data) => {
+				this.pushAssistantMessage();
+				this.messages.push(data.message);
+				this.turnStartTime = 0;
+				this.turnToolsUsed = [];
+				this.turnUsage = null;
+			}),
+			on('user.messages_dropped', (data) => {
+				this.pushInfo(`Claude did not read: ${data.messages.map(m => m.content).join('\n\n')}`);
+			}),
 			on('tool.execution_start', (data) => {
 				const {toolName, toolCallId, input: toolInput} = data;
 				this.turnToolsUsed.push(toolName);

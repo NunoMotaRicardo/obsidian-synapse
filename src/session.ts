@@ -22,6 +22,8 @@ import type {
 import type {App} from 'obsidian';
 import type {AgentService} from './agentService';
 import {debugTrace} from './debug';
+import {RunInput} from './runInput';
+import type {ChatMessage} from './types';
 import {abortWithSetTimeoutShim} from './sdkShims';
 import {buildInMemoryPermissionSettings} from './permissions';
 import {isCliVersionAtLeast} from './runtimeManager';
@@ -293,6 +295,10 @@ export interface SessionEvents {
 	'session.idle': {stopped?: boolean};
 	/** `limit` marks a run ended by an SDK limit; `error` is then a complete message to show as is. */
 	'session.error': {error: string; limit?: RunLimit; stopped?: boolean};
+	/** The CLI picked up a message sent with `steer()`: what follows answers it too. */
+	'user.message_delivered': {message: ChatMessage};
+	/** Messages sent with `steer()` that the run ended without reading. */
+	'user.messages_dropped': {messages: ChatMessage[]};
 	'session.compaction_complete': {
 		preCompactionTokens?: number;
 		postCompactionTokens?: number;
@@ -341,6 +347,12 @@ interface SessionRun {
 	limitReached: boolean;
 	maxBudgetUsd?: number;
 	resumed: boolean;
+	input: RunInput;
+	/** Messages sent mid-run and not yet read by the CLI, by message uuid. */
+	steered: Map<string, ChatMessage>;
+	/** A run with mid-run messages can end in several results; these are its totals. */
+	costUsd: number;
+	numTurns: number;
 	/** All main-loop text so far. */
 	text: string;
 	hasStreamedText: boolean;
@@ -517,6 +529,7 @@ export class Session {
 		const run: SessionRun = {
 			controller: new AbortController(), query: null, cancelled: false, limitReached: false,
 			maxBudgetUsd: options.maxBudgetUsd, resumed: !!this.resumeSessionId,
+			input: new RunInput(), steered: new Map(), costUsd: 0, numTurns: 0,
 			text: '', hasStreamedText: false, separatorPending: false, streamMessageId: null,
 			turnIds: new Set(), usage: new Map(),
 		};
@@ -539,8 +552,9 @@ export class Session {
 					...(options.maxBudgetUsd && options.maxBudgetUsd > 0 ? {maxBudgetUsd: options.maxBudgetUsd} : {}),
 				};
 
+				run.input.push(options.prompt);
 				const stream = this.service.createQuery({
-					prompt: options.prompt,
+					prompt: run.input,
 					queryOptions: queryOpts,
 					app: options.app,
 					surface: () => this.surface,
@@ -569,6 +583,7 @@ export class Session {
 						// convertToSessionEvent()'s doc comment for why it dispatches rather than
 						// returns).
 						this.convertToSessionEvent(sdkMsg, run, superseded());
+						this.trackRunInput(sdkMsg, run);
 
 						// Capture-and-cache (issue #130): refresh context usage / supported
 						// commands / supported agents while the process is still known to be
@@ -587,6 +602,8 @@ export class Session {
 					}
 				} finally {
 					run.query = null;
+					run.input.close();
+					if (!superseded()) this.dropSteered(run);
 				}
 
 				// Dispatch session.idle when the stream ends
@@ -633,15 +650,71 @@ export class Session {
 		const run = this.currentRun;
 		if (!run) return;
 		run.cancelled = true;
+		// Now, not when the stream ends: a later run would hide this one's events.
+		this.dropSteered(run);
 		if (run.query) {
 			try {
-				await run.query.interrupt();
-				return;
+				// `cancelQueued` is accepted by the SDK but missing from its `Query` type.
+				const interrupt = run.query.interrupt.bind(run.query) as (options: {cancelQueued: boolean}) => ReturnType<Query['interrupt']>;
+				const receipt = await interrupt({cancelQueued: true});
+				// A CLI that cannot cancel queued messages would answer them after the stop.
+				if (!receipt?.still_queued?.length) return;
 			} catch {
 				// Fall through to the forced abort below.
 			}
 		}
 		abortWithSetTimeoutShim(run.controller);
+	}
+
+	/**
+	 * Send a message into the run in progress: the CLI reads it at its next step, without stopping.
+	 * `false` when there is no run that can still take it.
+	 */
+	steer(prompt: string, message: ChatMessage): boolean {
+		const run = this.currentRun;
+		if (!run?.query || run.cancelled) return false;
+		const uuid = run.input.push(prompt, 'next');
+		if (!uuid) return false;
+		run.steered.set(uuid, message);
+		return true;
+	}
+
+	/** Messages sent with `steer()` that the CLI has not read yet. */
+	get pendingSteers(): ChatMessage[] {
+		return [...this.currentRun?.steered.values() ?? []];
+	}
+
+	private deliverSteered(run: SessionRun, uuid: string): void {
+		const message = run.steered.get(uuid);
+		if (!message) return;
+		run.steered.delete(uuid);
+		// What follows is shown under this message, so it starts a new answer.
+		run.text = '';
+		run.hasStreamedText = false;
+		run.separatorPending = false;
+		this.dispatch('user.message_delivered', {message});
+	}
+
+	private dropSteered(run: SessionRun): void {
+		if (run.steered.size === 0) return;
+		const messages = [...run.steered.values()];
+		run.steered.clear();
+		this.dispatch('user.messages_dropped', {messages});
+	}
+
+	/** Note which mid-run messages were read, and close the input once no more turns are due. */
+	private trackRunInput(msg: SDKMessage, run: SessionRun): void {
+		// `command_lifecycle` is emitted by the CLI but is not in the SDK's message union.
+		const lifecycle = msg as unknown as {type: string; state?: string; command_uuid?: string};
+		if (lifecycle.type === 'command_lifecycle') {
+			if (lifecycle.state === 'started' && lifecycle.command_uuid) this.deliverSteered(run, lifecycle.command_uuid);
+			return;
+		}
+		if (msg.type !== 'result') return;
+		const consumed = (msg as {user_message_uuids?: string[]}).user_message_uuids;
+		for (const uuid of consumed ?? []) this.deliverSteered(run, uuid);
+		// Without the list (older CLI) there is nothing to wait for.
+		if (run.steered.size === 0 || !consumed || msg.is_error || run.cancelled) run.input.close();
 	}
 
 	/**
@@ -819,9 +892,11 @@ export class Session {
 					const isLocal = !!this.config.model && this.service.isLocalModel(this.config.model);
 					const costUnknown = isLocal || !isRunCostKnown(run.resumed, this.lastCumulativeCostUsd, version);
 					this.lastCumulativeCostUsd = total;
+					run.costUsd += runCostUsd;
+					run.numTurns += resultMsg.num_turns;
 					this.dispatch('assistant.run_result', {
-						totalCostUsd: runCostUsd,
-						numTurns: resultMsg.num_turns,
+						totalCostUsd: run.costUsd,
+						numTurns: run.numTurns,
 						...(costUnknown ? {costUnknown} : {}),
 						...(limit ? {limit} : {}),
 					});

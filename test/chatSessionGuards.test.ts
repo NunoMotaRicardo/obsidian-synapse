@@ -58,7 +58,9 @@ function createService() {
 	const queries: FakeQuery[] = [];
 	const service = {
 		cachedCliVersion: undefined,
-		createQuery: ({prompt, queryOptions}: {prompt: string; queryOptions: SessionConfig}) => {
+		createQuery: ({prompt: input, queryOptions}: {prompt: unknown; queryOptions: SessionConfig}) => {
+			// The first message written to the run's input stream.
+			const prompt = (input as {queue: {message: {content: string}}[]}).queue[0]!.message.content;
 			const inbox: {message?: unknown; error?: Error; done?: boolean}[] = [];
 			let wake = () => {};
 			const put = (item: {message?: unknown; error?: Error; done?: boolean}) => { inbox.push(item); wake(); };

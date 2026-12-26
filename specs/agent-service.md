@@ -411,6 +411,22 @@ an in-process MCP server (`delegation`), implemented with `createSdkMcpServer()`
 `routeQueryOptions()` automatically merges the delegation MCP server into `mcpServers` whenever
 the local agent endpoint is configured.
 
+## Messages sent during a run
+
+`Session.send()` runs each query with a streaming input (`src/runInput.ts`) instead of a string
+prompt, so `Session.steer()` can write more messages with `priority: 'next'`. The CLI folds one
+into the running turn at its next step, or answers it in a following turn of the same process.
+
+- The CLI's `command_lifecycle` `started` message (not in the SDK's message union) marks when a
+  message is read: `user.message_delivered` is dispatched and the answer text restarts.
+  `user_message_uuids` on the result is the fallback.
+- The input closes at a result that leaves no steered message unread, or that is an error, follows a
+  stop, or lacks `user_message_uuids`.
+- Unread messages are dispatched as `user.messages_dropped`. `abort()` does so at once and
+  interrupts with `cancelQueued`; if the CLI still lists queued messages, the process is aborted.
+- One run can therefore end in several results: `assistant.run_result` reports the run's totals, and
+  the run ledger records one entry with summed tokens and turns.
+
 ## Cancellation and timeouts
 
 Both `chat()` and `inlineChat()` use `sendAndWaitWithAbort(fn, options)`:

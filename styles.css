@@ -1951,6 +1951,11 @@
 	display: none;
 }
 
+/* The part of a run before a mid-run message, when all it holds is hidden tool calls. */
+.synapse-hide-debug .synapse-tools-only {
+	display: none;
+}
+
 .synapse-hide-debug .synapse-tool-calls:not(.synapse-tool-calls-has-task-panel) {
 	display: none;
 }
@@ -3200,3 +3205,22 @@ body.synapse-no-select {
 	outline-offset: 1px;
 }
 
+
+/* Messages sent while Claude works, until it reads them. */
+.synapse-steer-bar {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-2-1);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.synapse-steer-bar.is-hidden {
+	display: none;
+}
+
+.synapse-steer-item {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}

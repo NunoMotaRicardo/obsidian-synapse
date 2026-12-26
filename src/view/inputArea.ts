@@ -144,6 +144,8 @@ export class InputAreaController {
 		this.activeNoteBar = chipsContainer.createDiv({cls: 'synapse-active-note-bar is-hidden'});
 		this.scopeBar = chipsContainer.createDiv({cls: 'synapse-scope-bar is-hidden'});
 
+		this.view.view.steerBar = chipsContainer.createDiv({cls: 'synapse-steer-bar is-hidden'});
+
 		// Textarea — `inputEl` stays a view-owned field (synapseView.ts's handleSend()
 		// reads and clears it), so build() assigns it onto the view.
 		const inputRow = inputArea.createDiv({cls: 'synapse-input-row'});

@@ -167,6 +167,10 @@ export class SynapseView extends ItemView implements ViewContext {
 	attachmentTempFiles: Set<string> = new Set();
 
 	isStreaming = false;
+	/** A mid-run message is being prepared; a second Enter must not send it twice. */
+	private steering = false;
+	/** Built by `inputArea.build()`. */
+	steerBar: HTMLElement | null = null;
 	configDirty = true;
 	streamingContent = '';
 	renderScheduled = false;
@@ -815,7 +819,11 @@ export class SynapseView extends ItemView implements ViewContext {
 
 	async handleSend(): Promise<void> {
 		const rawInput = this.inputEl.value.trim();
-		if (!rawInput || this.isStreaming) return;
+		if (!rawInput) return;
+		if (this.isStreaming) {
+			await this.handleSteer(rawInput);
+			return;
+		}
 
 		if (!this.plugin.agentService) {
 			new Notice('Synapse is not configured.');
@@ -1055,6 +1063,70 @@ export class SynapseView extends ItemView implements ViewContext {
 				this.renderer.addInfoMessage(this.formatErrorForChat(String(e)));
 			}
 		}
+	}
+
+	/**
+	 * A message typed while Claude works: it goes into the current run, which keeps going. It
+	 * carries the staged attachments only; the run already has the note and folder context.
+	 */
+	private async handleSteer(rawInput: string): Promise<void> {
+		if (this.steering) return;
+		const session = this.currentSession;
+		if (rawInput.startsWith('/')) {
+			new Notice('Synapse: commands can be sent once Claude has finished.');
+			return;
+		}
+		this.steering = true;
+		try {
+			const conversation = this.sessionToolGrants;
+			const attachments = [...this.attachments];
+			const vaultBasePath = this.getVaultBasePath();
+			const blobPaths = await materializeBlobAttachments(attachments);
+			for (const tempPath of blobPaths.values()) this.attachmentTempFiles.add(tempPath);
+			if (this.sessionToolGrants !== conversation) return;
+			const message: ChatMessage = {
+				id: `u-${Date.now()}`,
+				role: 'user',
+				content: rawInput,
+				timestamp: Date.now(),
+				...(attachments.length > 0 ? {attachments} : {}),
+			};
+			const prompt = buildPrompt(rawInput, attachments, this.cursorPosition, null, vaultBasePath, blobPaths, []);
+			if (!session?.steer(prompt, message)) {
+				new Notice('Synapse: Claude cannot take a message right now. Try again in a moment.');
+				return;
+			}
+			if (this.inputEl.value.trim() === rawInput) {
+				this.inputEl.value = '';
+				this.inputEl.setCssProps({'--input-height': 'auto'});
+			}
+			this.attachments = this.attachments.filter(a => !attachments.includes(a));
+			this.inputArea.renderAttachments();
+			this.renderPendingSteers();
+		} finally {
+			this.steering = false;
+		}
+	}
+
+	/** Messages waiting for Claude's next step, shown above the composer. */
+	renderPendingSteers(): void {
+		if (!this.steerBar) return;
+		const pending = this.currentSession?.pendingSteers ?? [];
+		this.steerBar.empty();
+		this.steerBar.toggleClass('is-hidden', pending.length === 0);
+		for (const message of pending) {
+			this.steerBar.createDiv({cls: 'synapse-steer-item', text: `Queued: ${message.content}`, attr: {title: message.content}});
+		}
+	}
+
+	/** Give back messages Claude never read. */
+	private returnDroppedSteers(messages: ChatMessage[]): void {
+		const texts = [...messages.map(m => m.content), this.inputEl.value].filter(t => t.trim());
+		this.inputEl.value = texts.join('\n\n');
+		this.attachments.push(...messages.flatMap(m => m.attachments ?? []));
+		this.inputArea.renderAttachments();
+		this.renderPendingSteers();
+		this.renderer.addInfoMessage('Claude did not read your queued message. It is back in the composer.');
 	}
 
 	/** Give back a prompt that was never sent because its conversation is gone. */
@@ -1363,6 +1435,17 @@ export class SynapseView extends ItemView implements ViewContext {
 				}
 				break;
 			}
+			case 'user.message_delivered':
+				// The answer so far stays above the message; the rest goes below it.
+				this.renderer.finalizeStreamingMessage({continues: true});
+				this.renderer.showUserMessage(event.data.message);
+				this.isStreaming = true;
+				this.renderer.updateSendButton();
+				this.renderer.addAssistantPlaceholder();
+				break;
+			case 'user.messages_dropped':
+				this.returnDroppedSteers(event.data.messages);
+				break;
 			case 'session.compaction_complete':
 				this.renderer.addCompactionCompleteBlock(event.data);
 				break;
@@ -1440,6 +1523,8 @@ export class SynapseView extends ItemView implements ViewContext {
 			session.on('tool.execution_start', forward('tool.execution_start')),
 			session.on('tool.execution_complete', forward('tool.execution_complete')),
 			session.on('session.compaction_complete', forward('session.compaction_complete')),
+			session.on('user.message_delivered', forward('user.message_delivered')),
+			session.on('user.messages_dropped', forward('user.messages_dropped')),
 			session.on('session.metadata', forward('session.metadata')),
 		);
 	}
