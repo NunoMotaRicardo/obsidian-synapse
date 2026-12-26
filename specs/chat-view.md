@@ -552,8 +552,9 @@ and built in `buildUI()` via `controller.build(parent)`.
 
 `handleSend()` during a streaming turn goes to `handleSteer()`, which calls `Session.steer()`
 (see `agent-service.md`). The message carries the staged attachments only: the run already has the
-context note, scope and folder context. Slash commands are refused with a notice, and the composer
-keeps its text if the run cannot take a message.
+context note, scope and folder context. A run cannot gain directory access after it starts, so an
+attachment outside what it can already read (including a pasted image) is refused with a notice.
+Slash commands are refused too, and the composer keeps its text whenever a message is not taken.
 
 - Until the CLI reads it, the message shows as **Queued** above the composer (`.synapse-steer-bar`).
 - On `user.message_delivered` the current answer is finalized, the message is added below it and a

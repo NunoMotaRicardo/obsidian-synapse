@@ -15,6 +15,7 @@
  */
 
 import type {App} from 'obsidian';
+import {nodeRequire} from './nodeRequire';
 
 /**
  * Hardcoded vault folder for Synapse customization artifacts (agents,
@@ -104,4 +105,26 @@ export function getRunLedgerPath(app: App): string {
 export function getSynapseSettingsPath(app: App): string {
 	const normalizedBase = getVaultBasePath(app).replace(/\\/g, '/');
 	return `${normalizedBase}/${getSynapseSettingsVaultPath(app)}`;
+}
+
+/**
+ * Path-boundary-aware containment check: is `target` equal to or nested inside `base`?
+ * Unlike a raw string `startsWith`, this won't false-positive on sibling paths that
+ * merely share a string prefix (e.g. base `C:/vault` vs target `C:/vault-backup/x`).
+ *
+ * Uses `path.relative()` and checks the result is neither empty/absolute nor a `..`
+ * escape — the standard "is target inside base" pattern. Falls back to a normalized
+ * string-equality/prefix check (with an explicit separator boundary) if Node's `path`
+ * module isn't available.
+ */
+export function isPathInside(target: string, base: string): boolean {
+	const path = nodeRequire?.('node:path') as typeof import('node:path') | undefined;
+	if (path) {
+		const rel = path.relative(base, target);
+		return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+	}
+	// Fallback: normalize slashes/case and require a path-separator boundary.
+	const normalizedTarget = target.replace(/\\/g, '/').toLowerCase();
+	const normalizedBase = base.replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+	return normalizedTarget === normalizedBase || normalizedTarget.startsWith(normalizedBase + '/');
 }

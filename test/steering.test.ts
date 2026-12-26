@@ -5,7 +5,7 @@ import type {ChatMessage} from '../src/types';
 
 type Written = {uuid: string; priority?: string; message: {content: string}};
 
-function startRun() {
+function startRun(options: {resume?: string; additionalDirectories?: string[]} = {}) {
 	const events: SessionEvent[] = [];
 	const written: Written[] = [];
 	const inbox: unknown[] = [];
@@ -35,7 +35,7 @@ function startRun() {
 			};
 		},
 	} as unknown as AgentService;
-	const session = new Session(service, {}, e => events.push(e));
+	const session = new Session(service, options, e => events.push(e));
 	const done = session.send({prompt: 'go'});
 	const emit = async (message: unknown) => {
 		inbox.push(message);
@@ -106,6 +106,38 @@ describe('messages sent while a run is working', () => {
 		await run.emit(result([]));
 		await run.done;
 		expect(run.of('user.messages_dropped')).toHaveLength(1);
+	});
+
+	it('closes the input when stopped between turns, where no result follows', async () => {
+		const run = startRun();
+		await tick();
+		run.session.steer('one more', note('one more'));
+		await tick();
+		await run.emit(result([run.written[0]!.uuid]));
+		await run.session.abort();
+		await run.done;
+		expect(run.inputEnded()).toBe(true);
+	});
+
+	it('keeps the cost unknown when the first result of a resumed run had no baseline', async () => {
+		const run = startRun({resume: 's1'});
+		await tick();
+		run.session.steer('one more', note('one more'));
+		await tick();
+		await run.emit(result([run.written[0]!.uuid], 4));
+		await run.emit(result([run.written[1]!.uuid], 4.1));
+		await run.done;
+		expect(run.of('assistant.run_result').slice(-1)[0]).toMatchObject({costUnknown: true});
+	});
+
+	it('knows which directories the run can read', async () => {
+		const run = startRun({additionalDirectories: ['/extra']});
+		await tick();
+		expect(run.session.runCanRead([])).toBe(true);
+		expect(run.session.runCanRead(['/extra/sub'])).toBe(true);
+		expect(run.session.runCanRead(['/elsewhere'])).toBe(false);
+		await run.emit(result([run.written[0]!.uuid]));
+		await run.done;
 	});
 
 	it('refuses a message when no run can take it', async () => {

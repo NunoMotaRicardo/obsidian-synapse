@@ -1084,6 +1084,16 @@ export class SynapseView extends ItemView implements ViewContext {
 			const blobPaths = await materializeBlobAttachments(attachments);
 			for (const tempPath of blobPaths.values()) this.attachmentTempFiles.add(tempPath);
 			if (this.sessionToolGrants !== conversation) return;
+			// A run cannot be given more directories once it has started.
+			const needed = computeAdditionalDirectories({
+				attachments, blobPaths, vaultBasePath,
+				workingDirectory: session?.cwd ?? this.getWorkingDirectory(),
+				app: this.app,
+			});
+			if (session && !session.runCanRead(needed)) {
+				new Notice('Synapse: attachments from outside the working folder can be sent once Claude has finished.');
+				return;
+			}
 			const message: ChatMessage = {
 				id: `u-${Date.now()}`,
 				role: 'user',

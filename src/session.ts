@@ -23,6 +23,7 @@ import type {App} from 'obsidian';
 import type {AgentService} from './agentService';
 import {debugTrace} from './debug';
 import {RunInput} from './runInput';
+import {isPathInside} from './vaultPaths';
 import type {ChatMessage} from './types';
 import {abortWithSetTimeoutShim} from './sdkShims';
 import {buildInMemoryPermissionSettings} from './permissions';
@@ -353,6 +354,10 @@ interface SessionRun {
 	/** A run with mid-run messages can end in several results; these are its totals. */
 	costUsd: number;
 	numTurns: number;
+	/** Once one result's cost is unknown, so is the run's. */
+	costUnknown: boolean;
+	/** Directories this run may read beyond its cwd; fixed when the query starts. */
+	directories: string[];
 	/** All main-loop text so far. */
 	text: string;
 	hasStreamedText: boolean;
@@ -529,7 +534,7 @@ export class Session {
 		const run: SessionRun = {
 			controller: new AbortController(), query: null, cancelled: false, limitReached: false,
 			maxBudgetUsd: options.maxBudgetUsd, resumed: !!this.resumeSessionId,
-			input: new RunInput(), steered: new Map(), costUsd: 0, numTurns: 0,
+			input: new RunInput(), steered: new Map(), costUsd: 0, numTurns: 0, costUnknown: false, directories: [],
 			text: '', hasStreamedText: false, separatorPending: false, streamMessageId: null,
 			turnIds: new Set(), usage: new Map(),
 		};
@@ -543,6 +548,7 @@ export class Session {
 					...(this.config.additionalDirectories ?? []),
 					...(options.additionalDirectories ?? []),
 				]));
+				run.directories = mergedAdditionalDirectories;
 				const resumeSessionId = this.resumeSessionId;
 				const queryOpts: Options = {
 					...this.config,
@@ -658,7 +664,11 @@ export class Session {
 				const interrupt = run.query.interrupt.bind(run.query) as (options: {cancelQueued: boolean}) => ReturnType<Query['interrupt']>;
 				const receipt = await interrupt({cancelQueued: true});
 				// A CLI that cannot cancel queued messages would answer them after the stop.
-				if (!receipt?.still_queued?.length) return;
+				if (!receipt?.still_queued?.length) {
+					// Between turns there is no result left to close the input on.
+					run.input.close();
+					return;
+				}
 			} catch {
 				// Fall through to the forced abort below.
 			}
@@ -677,6 +687,16 @@ export class Session {
 		if (!uuid) return false;
 		run.steered.set(uuid, message);
 		return true;
+	}
+
+	get cwd(): string | undefined {
+		return this.config.cwd;
+	}
+
+	/** Whether the run in progress already has access to each of these directories. */
+	runCanRead(directories: string[]): boolean {
+		const granted = this.currentRun?.directories ?? [];
+		return directories.every(dir => granted.some(root => isPathInside(dir, root.replace(/\\/g, '/'))));
 	}
 
 	/** Messages sent with `steer()` that the CLI has not read yet. */
@@ -890,14 +910,14 @@ export class Session {
 					const version = this.service.cachedCliVersion;
 					const runCostUsd = computeRunCostDelta(total, this.lastCumulativeCostUsd, version);
 					const isLocal = !!this.config.model && this.service.isLocalModel(this.config.model);
-					const costUnknown = isLocal || !isRunCostKnown(run.resumed, this.lastCumulativeCostUsd, version);
+					run.costUnknown ||= isLocal || !isRunCostKnown(run.resumed, this.lastCumulativeCostUsd, version);
 					this.lastCumulativeCostUsd = total;
 					run.costUsd += runCostUsd;
 					run.numTurns += resultMsg.num_turns;
 					this.dispatch('assistant.run_result', {
 						totalCostUsd: run.costUsd,
 						numTurns: run.numTurns,
-						...(costUnknown ? {costUnknown} : {}),
+						...(run.costUnknown ? {costUnknown: true} : {}),
 						...(limit ? {limit} : {}),
 					});
 				}

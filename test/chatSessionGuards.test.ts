@@ -660,3 +660,50 @@ describe('where a conversation is filed', () => {
 		expect(sessions[0]!.surface).toBe('chat');
 	});
 });
+
+describe('messages sent while Claude works', () => {
+	/** A conversation with a run in progress and a composer that records its chips. */
+	const working = async () => {
+		const harness = createHarness();
+		await harness.startConversation('a');
+		const sending = harness.send('second');
+		await tick();
+		const query = harness.queries[harness.queries.length - 1]!;
+		return {...harness, query, sending};
+	};
+	const finish = async ({query, sending}: {query: FakeQuery; sending: Promise<void>}) => {
+		query.end();
+		await sending;
+	};
+
+	it('sends the composer text into the run and empties the composer', async () => {
+		const run = await working();
+		await run.send('also this');
+
+		expect(run.queries).toHaveLength(2);
+		expect(run.view.currentSession!.pendingSteers.map(m => m.content)).toEqual(['also this']);
+		expect(run.view.inputEl.value).toBe('');
+		await finish(run);
+	});
+
+	it('returns an unread message to the composer', async () => {
+		const run = await working();
+		await run.send('never read');
+		await finish(run);
+
+		expect(run.view.inputEl.value).toBe('never read');
+	});
+
+	it('keeps a message with an attachment the run cannot read', async () => {
+		const run = await working();
+		const attachment = {type: 'file' as const, name: 'x.txt', path: '/elsewhere/x.txt', absolutePath: true};
+		run.view.attachments = [attachment];
+		await run.send('read this');
+
+		expect(run.view.currentSession!.pendingSteers).toEqual([]);
+		expect(run.view.inputEl.value).toBe('read this');
+		expect(run.view.attachments).toEqual([attachment]);
+		expect(run.notices.join()).toContain('outside the working folder');
+		await finish(run);
+	});
+});
